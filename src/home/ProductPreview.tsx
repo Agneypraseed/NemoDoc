@@ -16,7 +16,6 @@ import {
   Quote,
   Search,
   ShieldCheck,
-  Sparkles,
   Workflow,
 } from "lucide-react";
 import { AgentWorkScene } from "../components/AgentWorkScene";
@@ -67,12 +66,7 @@ export function ProductPreview() {
       </div>
       <div className="home-product-window">
         <div className="home-product-toolbar">
-          <span className="home-window-dots" aria-hidden="true">
-            <i />
-            <i />
-            <i />
-          </span>
-          <span>
+          <span className="home-product-location">
             My reading notebook <ChevronRight size={12} /> The art of paying
             attention
           </span>
@@ -175,7 +169,6 @@ export function ProductPreview() {
                       ? "Your study space"
                       : "Your study partner"}
               </span>
-              <span className="home-panel-dot" />
             </div>
             {mode === "read" && (
               <div className="home-demo-content">
@@ -210,7 +203,7 @@ export function ProductPreview() {
                   Why keep a note’s original context?
                 </div>
                 <span className="home-demo-kicker">
-                  <Sparkles size={14} /> An answer you can revisit
+                  <MessageSquare size={14} /> An answer you can revisit
                 </span>
                 <p>
                   Context gives you a way to check your interpretation. Keeping

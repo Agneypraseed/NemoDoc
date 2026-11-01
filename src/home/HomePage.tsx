@@ -2,6 +2,7 @@ import { useState } from "react";
 import { ArrowRight, Plus } from "lucide-react";
 import { NotebookCreateDialog } from "../components/NotebookCreateDialog";
 import { ProductPreview } from "./ProductPreview";
+import { Brand } from "../components/Brand";
 import "./home.css";
 
 export default function HomePage() {
@@ -14,9 +15,7 @@ export default function HomePage() {
       </a>
       <header className="home-header">
         <a className="home-logo" href="/" aria-label="NemoDoc home">
-          <span className="home-logomark" aria-hidden="true">
-            N
-          </span>
+          <Brand small />
           NemoDoc
         </a>
         <nav id="home-nav" aria-label="Main navigation">
@@ -91,9 +90,7 @@ export default function HomePage() {
       </main>
       <footer className="home-footer">
         <a className="home-logo" href="/" aria-label="NemoDoc home">
-          <span className="home-logomark" aria-hidden="true">
-            N
-          </span>
+          <Brand small />
           NemoDoc
         </a>
         <a

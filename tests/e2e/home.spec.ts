@@ -75,7 +75,7 @@ test("homepage previews are interactive and start notebook creation", async ({
     "data-state",
     "running",
   );
-  await expect(panel.getByRole("status")).toHaveText("Reading selected notes");
+  await expect(panel.getByRole("status")).toHaveText("Reading source passages");
   await panel
     .getByRole("button", { name: "Preview animations", exact: true })
     .click();
