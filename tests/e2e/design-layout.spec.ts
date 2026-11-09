@@ -44,8 +44,16 @@ test("responsive navigation keeps notebook identity and tools reachable", async 
       expect(panelBox!.x + panelBox!.width).toBeLessThanOrEqual(width);
       expect(panelBox!.y).toBeGreaterThanOrEqual(0);
       expect(panelBox!.y + panelBox!.height).toBeLessThanOrEqual(height);
-      const composer = await page.locator(".workspace-chat").boundingBox();
-      expect(panelBox!.y + panelBox!.height).toBeLessThanOrEqual(composer!.y);
+      const composer = page.locator(".workspace-chat");
+      if (name === "Agent") {
+        await expect(composer).toBeHidden();
+      } else {
+        await expect(composer).toBeVisible();
+        const composerBox = await composer.boundingBox();
+        expect(panelBox!.y + panelBox!.height).toBeLessThanOrEqual(
+          composerBox!.y,
+        );
+      }
       if (width === 390 || width === 1440 || width === 1536)
         await page.screenshot({
           path: `test-results/design-${name.toLowerCase()}-${width}.png`,
@@ -60,8 +68,12 @@ test("responsive navigation keeps notebook identity and tools reachable", async 
   }
   await page.emulateMedia({ reducedMotion: "reduce" });
   await page.getByRole("button", { name: "Notes", exact: true }).click();
+  await page
+    .getByRole("group", { name: "Notes sections" })
+    .getByRole("button", { name: "Notebook", exact: true })
+    .click();
   await expect(
-    page.getByRole("heading", { name: "Your notebook" }),
+    page.getByRole("textbox", { name: "Notebook notes" }),
   ).toBeVisible();
   await page.getByRole("button", { name: "Close assistant" }).click();
   await page.setViewportSize({ width: 390, height: 844 });

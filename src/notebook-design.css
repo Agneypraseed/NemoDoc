@@ -383,6 +383,13 @@
     border-radius: 0 12px 12px 0;
   }
 }
+@media (max-width: 360px) {
+  .workspace-tabs button {
+    flex-direction: column;
+    gap: 2px;
+    padding: 1px 3px;
+  }
+}
 @media (max-width: 640px) {
   .home-page .home-hero {
     align-items: center;

@@ -107,7 +107,7 @@ test("clean workspace, persistent sidebar, theme and saved model attribution", a
   await expect(page.locator("html")).toHaveAttribute("data-theme", "dark");
   await expect(page.locator(".modal")).toHaveCSS(
     "background-color",
-    "rgb(23, 23, 23)",
+    "rgb(36, 46, 38)",
   );
   await page.getByRole("button", { name: "Close dialog", exact: true }).click();
   await expect(

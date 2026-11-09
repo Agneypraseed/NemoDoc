@@ -86,16 +86,12 @@ for (const mobile of [false, true]) {
       path: `test-results/passage-topic-${mobile ? "mobile" : "desktop"}.png`,
     });
     await page.reload();
+    await expect(marker).toBeVisible();
     if (await assistant.isVisible())
       await page
         .getByRole("button", { name: "Close assistant", exact: true })
         .click();
-    await page
-      .getByRole("button", {
-        name: "Open passage note: Explain this passage.",
-        exact: true,
-      })
-      .click();
+    await marker.click();
     await expect(assistant).toContainText("Attention is limited");
   });
 

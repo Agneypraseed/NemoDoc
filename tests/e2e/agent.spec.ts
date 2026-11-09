@@ -110,16 +110,22 @@ test("personal agent remembers preferences, reuses skills, runs while browser is
     );
     await page.locator(".agent-more-nav > summary").click();
     await page.getByRole("button", { name: "Sources", exact: true }).click();
-    const checkboxes = page.locator(".agent-panel").getByRole("checkbox");
-    await checkboxes.first().check();
-    await checkboxes.last().check();
+    await page
+      .getByRole("checkbox", {
+        name: "Designing for human attention.pdf",
+        exact: true,
+      })
+      .check();
+    await page
+      .getByRole("checkbox", { name: /Store the selected extracted text/ })
+      .check();
     await page
       .getByRole("button", { name: "Save source permissions", exact: true })
       .click();
-    await expect(page.locator(".agent-source-cache")).toContainText(
-      "Currently approved",
-    );
-    await page.getByRole("button", { name: "Assistant", exact: true }).click();
+    await expect(
+      page.locator(".agent-source-cache").filter({ visible: true }),
+    ).toContainText("Currently approved");
+    await page.getByRole("button", { name: "Research", exact: true }).click();
     await page.getByText("Task settings", { exact: true }).click();
     await page
       .getByLabel("Task name", { exact: true })
@@ -133,7 +139,9 @@ test("personal agent remembers preferences, reuses skills, runs while browser is
     await page
       .getByLabel("What should I do?", { exact: true })
       .fill("Make a short study guide and update my plan.");
-    await page.getByRole("button", { name: "Run task", exact: true }).click();
+    await page
+      .getByRole("button", { name: "Start research", exact: true })
+      .click();
     await expect(page.locator(".form-success")).toContainText("Task queued");
     const task = app.locals.agent.data.state.tasks[0];
     // Ensure it becomes due only after the browser tab has closed.
@@ -149,7 +157,13 @@ test("personal agent remembers preferences, reuses skills, runs while browser is
     const next = await context.newPage();
     await next.goto("/app");
     await next.getByRole("button", { name: "Agent", exact: true }).click();
-    await next.getByRole("button", { name: "Assistant", exact: true }).click();
+    await next.getByRole("button", { name: "Dashboard", exact: true }).click();
+    await next
+      .getByRole("button", {
+        name: "Inspect Browser closed review",
+        exact: true,
+      })
+      .click();
     await expect(next.locator("article.agent-result")).toContainText(
       "Your study guide and plan are saved.",
     );
@@ -172,14 +186,14 @@ test("personal agent remembers preferences, reuses skills, runs while browser is
     await next
       .getByRole("button", { name: "Revoke all notebook sources", exact: true })
       .click();
-    expect(app.locals.agent.data.state.sources.length).toBe(0);
+    await expect.poll(() => app.locals.agent.data.state.sources.length).toBe(0);
     await next.locator(".agent-more-nav > summary").click();
     await next.getByRole("button", { name: "Memory", exact: true }).click();
     await next
       .getByRole("button", { name: "Delete memory", exact: true })
       .click();
     await expect(next.locator(".agent-memory")).toHaveCount(0);
-    await next.getByRole("button", { name: "Assistant", exact: true }).click();
+    await next.getByRole("button", { name: "Research", exact: true }).click();
     await next.screenshot({
       path: "test-results/agent-desktop.png",
       fullPage: true,

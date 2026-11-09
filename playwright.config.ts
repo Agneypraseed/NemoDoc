@@ -1,6 +1,9 @@
 import { defineConfig } from "@playwright/test";
+import { randomUUID } from "node:crypto";
 import { devNull } from "node:os";
+import { modelEnvironment } from "./server/model-environment.ts";
 
+const defaultModel = modelEnvironment({});
 export default defineConfig({
   testDir: "./tests/e2e",
   timeout: 45000,
@@ -23,11 +26,13 @@ export default defineConfig({
         HOST: "127.0.0.1",
         PORT: "3001",
         DOTENV_CONFIG_PATH: devNull,
-        NEMODOC_DATA_DIR: "output/e2e-server",
+        NEMODOC_DATA_DIR: `output/e2e-server/${randomUUID()}`,
         DATABASE_URL: "",
         AGENT_READ_DATABASE_URL: "",
         NEBIUS_API_KEY: "",
         NVIDIA_API_KEY: "",
+        NVIDIA_BASE_URL: defaultModel.baseUrl,
+        NVIDIA_MODEL: defaultModel.model,
       },
       timeout: 120000,
     },

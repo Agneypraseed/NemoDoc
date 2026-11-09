@@ -1,6 +1,6 @@
 import { citationReferences } from "./citations";
 import { availableCitations } from "./source-citations";
-import type { Source, StudyArtifact } from "../types";
+import type { Citation, Source, StudyArtifact } from "../types";
 function usedReferences(artifact: StudyArtifact) {
   return new Set(
     artifact.kind === "guide"
@@ -10,12 +10,22 @@ function usedReferences(artifact: StudyArtifact) {
         : artifact.items.flatMap((i) => i.citationIds),
   );
 }
+function isNotebookNote(citation: Citation, notebookId: string) {
+  return (
+    citation.sourceId === `notes:${notebookId}` &&
+    Number.isSafeInteger(citation.page) &&
+    citation.page >= 1 &&
+    !!citation.text.trim()
+  );
+}
 export function studyEvidence(artifact: StudyArtifact, sources: Source[]) {
   const used = usedReferences(artifact);
-  return availableCitations(
-    artifact.citations.filter((c) => used.has(c.id)),
-    sources,
-    artifact.notebookId,
+  const cited = artifact.citations.filter((c) => used.has(c.id));
+  const documents = new Set(
+    availableCitations(cited, sources, artifact.notebookId),
+  );
+  return cited.filter(
+    (c) => documents.has(c) || isNotebookNote(c, artifact.notebookId),
   );
 }
 export function exportStudyMaterial(
@@ -50,7 +60,16 @@ export function exportStudyMaterial(
         : "",
       artifact.content,
       citations.length
-        ? `## Cited sources\n\n${citations.map((c) => `[${c.id}] ${c.sourceName}, ${sources.find((s) => s.id === c.sourceId)?.kind === "pptx" ? "slide" : "page"} ${c.page}`).join("\n")}`
+        ? `## Cited sources\n\n${citations
+            .map((c) => {
+              const location = isNotebookNote(c, artifact.notebookId)
+                ? "section"
+                : sources.find((s) => s.id === c.sourceId)?.kind === "pptx"
+                  ? "slide"
+                  : "page";
+              return `[${c.id}] ${c.sourceName}, ${location} ${c.page}`;
+            })
+            .join("\n")}`
         : "",
       unavailable.length
         ? `## Unavailable references\n\n${unavailable.join("\n")}`

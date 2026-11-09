@@ -19,7 +19,7 @@ Verified locally on Windows, 14 October 2026. This report records engineering ch
 
 This recording uses the actual browser UI, Express API and PostgreSQL 17.9, with a **scripted provider**. It shows revision and research templates, approved local sample notes, query records, original-page references, edits, approvals and duplicate-safe Studio import. It is a workflow demonstration, not evidence of model answer quality. Model text is deterministic and no external mail is sent.
 
-Reproduce with `npm run demo:workflows`; configure isolated `TEST_DATABASE_URL` and `TEST_READ_DATABASE_URL` to use PostgreSQL (otherwise the recorder uses JSON). The generated WebM is written to `docs/demo/evidence-workflows.webm`. Tests only use the included sample document and synthetic notebook content. They do not use the user's browser profile.
+The checked-in recording predates the unified research composer. To record the current review and import journey, run `npm run demo:workflows`. It seeds existing workflow results through the local API, uses isolated JSON storage and a fresh browser context, and writes the generated WebM to `docs/demo/evidence-workflows.webm`.
 
 ![Study workflow evidence inspector](screenshots/study-evidence.png)
 

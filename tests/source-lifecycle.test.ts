@@ -175,6 +175,27 @@ test("study exports include only cited available evidence and label unavailable 
     0,
   );
 });
+test("saved study materials retain only valid, cited note snapshots from their notebook", () => {
+  const note = {
+    id: 4,
+    sourceId: "notes:book",
+    sourceName: "Notebook notes",
+    page: 1,
+    text: "The approved excerpt.",
+  };
+  const noteGuide = {
+    ...guide,
+    content: "Same notebook [4]. Foreign [5]. Invalid section [6].",
+    citations: [
+      note,
+      { ...note, id: 5, sourceId: "notes:other" },
+      { ...note, id: 6, page: 0 },
+      { ...note, id: 7, page: 2 },
+    ],
+  };
+  assert.deepEqual(studyEvidence(noteGuide, []), [note]);
+  assert.match(exportStudyMaterial(noteGuide, []), /Notebook notes, section 1/);
+});
 test("removed source citations are explicitly unavailable in exported saved answers", () => {
   const text = exportNotebookNotes(
     {

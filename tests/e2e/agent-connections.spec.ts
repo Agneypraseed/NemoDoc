@@ -1,11 +1,15 @@
-import { test, expect } from "./fixtures";
+import { test, expect } from "@playwright/test";
 import type { AddressInfo } from "node:net";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import path from "node:path";
 import { createApp } from "../../server/app.ts";
 
 test("open model reads approved notebook notes and previews email before delivering", async ({
   page,
   context,
 }) => {
+  const directory = mkdtempSync(path.join(tmpdir(), "nemodoc-connections-"));
   let sends = 0;
   let smtpVerifyFails = false;
   const app = createApp(
@@ -45,6 +49,7 @@ test("open model reads approved notebook notes and previews email before deliver
       return Response.json({ choices: [{ message }] });
     }) as typeof fetch,
     {
+      traceSpoolFile: path.join(directory, "traces.jsonl"),
       smtpTransportFactory: () => ({
         verify: async () => {
           if (smtpVerifyFails) throw new Error("Authentication failed");
@@ -67,7 +72,8 @@ test("open model reads approved notebook notes and previews email before deliver
   const apiUrl = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
   await context.route("**/api/agent**", async (route) => {
     const request = route.request();
-    const response = await fetch(apiUrl + new URL(request.url()).pathname, {
+    const url = new URL(request.url());
+    const response = await fetch(apiUrl + url.pathname + url.search, {
       method: request.method(),
       headers: { "Content-Type": "application/json" },
       body: request.postData() || undefined,
@@ -189,16 +195,21 @@ test("open model reads approved notebook notes and previews email before deliver
     await page.locator(".agent-more-nav > summary").click();
     await page.getByRole("button", { name: "Sources", exact: true }).click();
     await page
-      .getByLabel("Notebook notes, saved answers and annotations")
+      .getByRole("checkbox", {
+        name: "Notebook notes, saved answers and annotations",
+        exact: true,
+      })
       .check();
-    await page.getByLabel("Store the selected extracted text").check();
+    await page
+      .getByRole("checkbox", { name: /Store the selected extracted text/ })
+      .check();
     await page
       .getByRole("button", { name: "Save source permissions", exact: true })
       .click();
-    await expect(page.locator(".agent-source-cache")).toContainText(
-      "Notebook notes",
-    );
-    await page.getByRole("button", { name: "Assistant", exact: true }).click();
+    await expect(
+      page.locator(".agent-source-cache").filter({ visible: true }),
+    ).toContainText("Notebook notes");
+    await page.getByRole("button", { name: "Research", exact: true }).click();
     await page.getByText("Task settings", { exact: true }).click();
     await page
       .getByLabel("Task name", { exact: true })
@@ -206,9 +217,14 @@ test("open model reads approved notebook notes and previews email before deliver
     await page
       .getByLabel("What should I do?", { exact: true })
       .fill("Summarize my spaced practice notes in one sentence.");
-    await page.getByRole("button", { name: "Run task", exact: true }).click();
+    await page
+      .getByRole("button", { name: "Start research", exact: true })
+      .click();
     await expect.poll(() => app.locals.agent.data.state.tasks.length).toBe(1);
     await app.locals.agent.tick(Date.now());
+    await page
+      .getByRole("button", { name: "Inspect My note briefing", exact: true })
+      .click();
     await expect(page.locator("article.agent-result")).toContainText(
       "Study spaced practice from your notes.",
     );
@@ -264,8 +280,9 @@ test("open model reads approved notebook notes and previews email before deliver
           exact: true,
         }),
     ).toBeVisible();
-    await page.getByRole("button", { name: "Assistant", exact: true }).click();
-    await page.getByText("Task settings", { exact: true }).click();
+    await page.getByRole("button", { name: "Research", exact: true }).click();
+    if (!(await page.getByLabel("Task name", { exact: true }).isVisible()))
+      await page.getByText("Task settings", { exact: true }).click();
     await page
       .getByLabel("Task name", { exact: true })
       .fill("Weekday NVIDIA revision");
@@ -325,8 +342,11 @@ test("open model reads approved notebook notes and previews email before deliver
       ),
     ).toBe(true);
   } finally {
+    await context.unrouteAll({ behavior: "ignoreErrors" }).catch(() => {});
     app.locals.agent.stop();
     server.closeAllConnections();
     await new Promise<void>((r) => server.close(() => r()));
+    await app.locals.traceStore.close();
+    rmSync(directory, { recursive: true, force: true });
   }
 });

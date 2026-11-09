@@ -1,6 +1,9 @@
 import { defineConfig } from "@playwright/test";
+import { modelEnvironment } from "./server/model-environment.ts";
+
 if (!process.env.NEMODOC_VERIFY_DATA_DIR)
   throw new Error("Run npm run verify:agents to create isolated storage.");
+const defaultModel = modelEnvironment({});
 export default defineConfig({
   testDir: "./tests/e2e",
   testMatch: [
@@ -49,6 +52,8 @@ export default defineConfig({
       NEMODOC_DATA_DIR: process.env.NEMODOC_VERIFY_DATA_DIR,
       NEBIUS_API_KEY: "",
       NVIDIA_API_KEY: "",
+      NVIDIA_BASE_URL: defaultModel.baseUrl,
+      NVIDIA_MODEL: defaultModel.model,
       DATABASE_URL: "",
       AGENT_READ_DATABASE_URL: "",
     },

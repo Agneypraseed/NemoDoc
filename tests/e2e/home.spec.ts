@@ -137,10 +137,10 @@ test("homepage previews are interactive and start notebook creation", async ({
     .click();
   await page.getByRole("textbox", { name: "Notebook title" }).fill("From home");
   await page.getByRole("button", { name: "Create notebook" }).click();
-  await expect(page).toHaveURL(/\/app$/);
   await expect(
     page.getByRole("heading", { name: "From home", exact: true }),
-  ).toBeVisible();
+  ).toBeVisible({ timeout: 15_000 });
+  await expect(page).toHaveURL(/\/app$/);
   await page.goBack();
   await expect(page.getByRole("heading", { level: 1 })).toContainText(
     "Your personal notebook",

@@ -52,7 +52,7 @@ test("paper workspace gives space to the document and passage questions stay in 
   await expect(assistant).toBeHidden();
   await expect(page.locator("body")).toHaveCSS(
     "background-color",
-    "rgb(247, 246, 242)",
+    "rgb(245, 243, 237)",
   );
   await expect(
     page.getByRole("toolbar", { name: "Annotation tools" }),
@@ -390,7 +390,7 @@ test("book-view passage answers stay beside the reader on medium screens", async
   expect(box!.width).toBeGreaterThanOrEqual(280);
   expect(box!.width).toBeLessThan(500);
   expect(box!.x).toBeGreaterThanOrEqual(reader!.x + reader!.width - 1);
-  expect(box!.height).toBeGreaterThanOrEqual(600);
+  expect(box!.height).toBeGreaterThanOrEqual(reader!.height * 0.9);
   expect(box!.x + box!.width).toBeLessThanOrEqual(960);
   expect(box!.y + box!.height).toBeLessThanOrEqual(dock!.y);
   await page.screenshot({

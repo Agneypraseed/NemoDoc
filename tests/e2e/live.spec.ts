@@ -201,9 +201,9 @@ test("live Nebius document and personal agent workflow", async ({
     await page
       .getByRole("button", { name: "Save source permissions", exact: true })
       .click();
-    await expect(page.locator(".agent-source-cache")).toContainText(
-      "Currently approved",
-    );
+    await expect(
+      page.locator(".agent-source-cache").filter({ visible: true }),
+    ).toContainText("Currently approved");
     const source = app.locals.agent.data.state.sources[0];
     const semantic = await post("/api/search", {
       sources: [{ id: source.id, name: source.name, pages: source.pages }],
@@ -213,7 +213,7 @@ test("live Nebius document and personal agent workflow", async ({
     expect(semantic.citations.some((c: any) => c.page === 2)).toBe(true);
     evidence.semantic =
       "Keyword retrieval found the experiment on page 2 without an embedding inference call.";
-    await page.getByRole("button", { name: "Assistant", exact: true }).click();
+    await page.getByRole("button", { name: "Research", exact: true }).click();
     await page.getByText("Task settings", { exact: true }).click();
     await page
       .getByLabel("Task name", { exact: true })
@@ -229,7 +229,9 @@ test("live Nebius document and personal agent workflow", async ({
     await page
       .getByLabel("Allow one follow-up review per run", { exact: true })
       .check();
-    await page.getByRole("button", { name: "Run task", exact: true }).click();
+    await page
+      .getByRole("button", { name: "Start research", exact: true })
+      .click();
     await expect(page.locator(".agent-panel .form-success")).toContainText(
       "Task queued",
     );
@@ -293,6 +295,9 @@ test("live Nebius document and personal agent workflow", async ({
       personalizedPlan: true,
       followupScheduledAndCancelled: true,
     };
+    await page
+      .getByRole("button", { name: `Inspect ${run.title}`, exact: true })
+      .click();
     await expect(page.locator("article.agent-result")).toBeVisible({
       timeout: 10000,
     });
@@ -334,9 +339,12 @@ test("live Nebius document and personal agent workflow", async ({
       ),
     ).toBe(true);
     const next = await context.newPage();
-    await next.goto("/");
+    await next.goto("/app");
     await next.getByRole("button", { name: "Agent", exact: true }).click();
-    await next.getByRole("button", { name: "Assistant", exact: true }).click();
+    await next.getByRole("button", { name: "Dashboard", exact: true }).click();
+    await next
+      .getByRole("button", { name: `Inspect ${closedRun.title}`, exact: true })
+      .click();
     await expect(next.locator("article.agent-result")).toContainText(
       closedRun.answer.slice(0, 40),
       { timeout: 10000 },

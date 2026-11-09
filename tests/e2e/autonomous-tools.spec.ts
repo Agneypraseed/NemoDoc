@@ -244,7 +244,9 @@ for (const live of [false, true]) {
             ? "Read my selected research-brief.md. Find official NVIDIA documentation about Nemotron tool/function calling on the public web, read one relevant returned page, and write nemotron-tool-brief.md: an explanation under 250 words grounded in the brief and extracted page. Put numeric citations after factual sentences and include the source URL. Clearly label application safeguards as recommendations unless the source supports them. Final answer: two sentences with the file name and cited sources; the action history already lists the actions. Choose the tools and order yourself. Do not create study cards, change memory or schedule a review."
             : "Read my selected research-brief.md and write nemotron-tool-brief.md as a practical checklist for the requested software verification. Use only the approved file; no web provider is configured. Cite the brief and distinguish its requested checks from unverified claims about any specific model. Choose the needed tools yourself. Do not create study cards, change memory or schedule a review.",
         );
-      await page.getByRole("button", { name: "Run task", exact: true }).click();
+      await page
+        .getByRole("button", { name: "Start research", exact: true })
+        .click();
       await expect
         .poll(() => app.locals.agent.data.state.runs[0]?.status, {
           timeout: 200000,
@@ -288,6 +290,11 @@ for (const live of [false, true]) {
         app.locals.agent.files.read(run.notebookId, run.toolAccess!.fileIds[0])
           .content,
       ).toMatch(/PUBLIC SYNTHETIC BRIEF/);
+      const inspectRun = page.getByRole("button", {
+        name: `Inspect ${run.title}`,
+        exact: true,
+      });
+      await inspectRun.click();
       const result = page.locator("article.agent-result").filter({
         has: page.getByRole("heading", { name: run.title, exact: true }),
       });
@@ -358,8 +365,10 @@ for (const live of [false, true]) {
       });
       await page.reload();
       await page.getByRole("button", { name: "Agent", exact: true }).click();
+      await page.getByRole("button", { name: "Dashboard", exact: true }).click();
+      await inspectRun.click();
       await expect(
-        page.getByRole("link", { name: /nemotron-tool-brief.md/ }),
+        result.getByRole("link", { name: /nemotron-tool-brief.md/ }),
       ).toBeVisible();
       await page.setViewportSize({ width: 390, height: 844 });
       await expect
