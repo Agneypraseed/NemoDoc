@@ -7,20 +7,26 @@ export interface SavedAnswer {
 }
 
 /** Keep locally persisted message metadata when a streaming snapshot arrives. */
-export function mergeStreamMessages(current: Message[], streamed: Message[]) {
-  return streamed.map((message) => {
-    const existing = current.find((candidate) => candidate.id === message.id);
-    return {
-      ...message,
-      ...(existing?.editedAt && existing.editedAt >= (message.editedAt ?? 0)
-        ? { content: existing.content, editedAt: existing.editedAt }
-        : {}),
-      savedNoteText: existing?.savedNoteText ?? message.savedNoteText,
-      savedToNotes: existing?.savedToNotes ?? message.savedToNotes,
-      originalPrompt: existing?.originalPrompt ?? message.originalPrompt,
-      savedAt: existing?.savedAt ?? message.savedAt,
-    };
-  });
+export function updateStreamedAnswer(
+  current: Message[],
+  answer: Message,
+  discard = false,
+) {
+  if (discard) return current.filter((message) => message.id !== answer.id);
+  return current.map((message) =>
+    message.id === answer.id
+      ? {
+          ...message,
+          ...answer,
+          ...(message.editedAt && message.editedAt >= (answer.editedAt ?? 0)
+            ? { content: message.content, editedAt: message.editedAt }
+            : {}),
+          savedNoteText: message.savedNoteText ?? answer.savedNoteText,
+          savedToNotes: message.savedToNotes ?? answer.savedToNotes,
+          savedAt: message.savedAt ?? answer.savedAt,
+        }
+      : message,
+  );
 }
 
 /** Build and append a note from a completed answer, without trusting retrieval

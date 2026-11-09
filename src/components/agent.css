@@ -90,9 +90,6 @@
   margin: 2px 0;
   overflow-wrap: anywhere;
 }
-.agent-overview > .agent-section-title {
-  align-items: flex-start;
-}
 .agent-runtime-banner {
   display: flex;
   align-items: flex-start;
@@ -123,13 +120,6 @@
 .agent-runtime-banner.is-connected {
   border-color: var(--accent);
   background: var(--accent-soft);
-}
-.agent-overview .text-button {
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-  flex-shrink: 0;
-  font-size: 11px;
 }
 .agent-monitor-metrics {
   display: grid;
@@ -262,26 +252,6 @@
   color: var(--accent);
   margin-top: 10px;
 }
-.agent-monitor-filters {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 6px;
-  margin: 10px 0;
-}
-.agent-monitor-filters button {
-  border: 1px solid var(--line);
-  border-radius: 20px;
-  padding: 7px 11px;
-  font-size: 11px;
-  background: var(--surface);
-  color: var(--text);
-  cursor: pointer;
-}
-.agent-monitor-filters button[aria-pressed="true"] {
-  color: var(--accent);
-  background: var(--accent-soft);
-  border-color: var(--accent);
-}
 .agent-monitor-feed {
   padding: 0;
   margin: 16px 0;
@@ -345,7 +315,6 @@
   animation: agent-monitor-spin 1s linear infinite;
 }
 @media (min-width: 1100px) {
-  .work-area:has(.agent-overview),
   .work-area:has(.agent-configuration) {
     grid-template-columns: minmax(0, 1fr) minmax(540px, 1.6fr);
   }
@@ -977,50 +946,6 @@
 .agent-monitor-metrics > button:disabled {
   cursor: default;
   opacity: 0.65;
-}
-.agent-overview :is(button, input, select):focus-visible {
-  outline: 2px solid var(--accent);
-  outline-offset: 3px;
-}
-.agent-activity-toolbar {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 10px;
-  margin: 16px 0 8px;
-  align-items: center;
-}
-.agent-overview .agent-activity-search {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  flex: 1 1 220px;
-  min-width: 0;
-  border: 1px solid var(--line);
-  border-radius: 8px;
-  padding: 0 10px;
-  background: var(--surface);
-}
-.agent-overview .agent-activity-search input {
-  width: 100%;
-  min-width: 0;
-  border: 0;
-  background: transparent;
-  color: var(--text);
-  padding: 11px 0;
-  font: inherit;
-  font-size: 12px;
-}
-.agent-overview .agent-activity-toolbar select {
-  width: auto;
-  flex: 0 1 auto;
-  max-width: 100%;
-  border: 1px solid var(--line);
-  border-radius: 8px;
-  background: var(--surface);
-  color: var(--text);
-  padding: 10px;
-  font: inherit;
-  font-size: 12px;
 }
 @media (prefers-reduced-motion: reduce) {
   .agent-monitor-spin {

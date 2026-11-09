@@ -52,8 +52,8 @@ import { citationMarkdown, usesCitation } from "./lib/citations";
 import { exportNotebookNotes } from "./lib/notes-export";
 import {
   editNotebookAnswer,
-  mergeStreamMessages,
   saveAnswerToNotes,
+  updateStreamedAnswer,
 } from "./lib/save-answer";
 import { saveResearchToNotes } from "./lib/research-report";
 import type { WorkflowRun } from "./workspace-types";
@@ -507,8 +507,12 @@ export default function App() {
       }
       if (!saved.notebooks.length) {
         const demo = await createDemo();
-        await storage.notebook(demo.notebook);
-        for (const s of demo.sources) await storage.source(s);
+        await storage.restore({
+          notebooks: [demo.notebook],
+          sources: demo.sources,
+          annotations: [],
+          artifacts: [],
+        });
         saved.notebooks = [demo.notebook];
         saved.sources = demo.sources;
       }
@@ -1202,7 +1206,7 @@ export default function App() {
       question: existing?.question ?? question,
       answerMode: existing?.answerMode ?? answerMode,
       model: status.model,
-      messages: [...baseMessages, user, answer],
+      messages: [...baseMessages, user, { ...answer }],
       createdAt: existing?.createdAt ?? Date.now(),
       // A new passage starts at the standard reader/chat split. Only a
       // reopened note keeps a size or position the user chose for that note.
@@ -1213,10 +1217,9 @@ export default function App() {
     const originalMessages = notebook.messages.filter(
       (message) => !replaced.has(message.id),
     );
-    const messages = [...originalMessages, user, answer];
     const initial = {
       ...notebook,
-      messages: mergeStreamMessages(originalMessages, messages),
+      messages: [...originalMessages, user, { ...answer }],
       passageNotes: [
         ...(notebook.passageNotes ?? [])
           .filter((note) => note.id !== noteId)
@@ -1245,19 +1248,12 @@ export default function App() {
           if (current.id !== target) return current;
           const next = {
             ...current,
-            messages: mergeStreamMessages(
-              current.messages.filter((message) => !replaced.has(message.id)),
-              messages,
-            ),
+            messages: updateStreamedAnswer(current.messages, answer),
             passageNotes: (current.passageNotes ?? []).map((note) =>
               note.id === noteId
                 ? {
                     ...note,
-                    messages: mergeStreamMessages(note.messages, [
-                      ...baseMessages,
-                      user,
-                      answer,
-                    ]),
+                    messages: updateStreamedAnswer(note.messages, answer),
                   }
                 : note,
             ),
@@ -1506,10 +1502,6 @@ export default function App() {
     );
     if (selected?.anchorY !== undefined) trackPassage(selected.anchorY);
     else setMarginOffset(46);
-    const fullQuestion =
-      selected && !onlySources
-        ? `${question}\n\nSelected passage from ${sources.find((s) => s.id === selected.sourceId)?.name}, page ${selected.page}:\n${selected.quote}`
-        : question;
     const selectedSources =
       onlySources ??
       (selected
@@ -1519,7 +1511,7 @@ export default function App() {
     const user: Message = {
       id: crypto.randomUUID(),
       role: "user",
-      content: fullQuestion,
+      content: question,
     };
     const answer: Message = {
       id: crypto.randomUUID(),
@@ -1529,16 +1521,21 @@ export default function App() {
       citations: [],
       showPages: wantsPages(question),
     };
-    const originalMessages = notebook.messages;
-    const messages = [...originalMessages, user, answer];
-    const refresh = () =>
+    let discardAnswer = false;
+    const refresh = (persist = false) =>
       setNotebooks((list) =>
         list.map((n) => {
           if (n.id !== target) return n;
-          return {
+          const updated = {
             ...n,
-            messages: mergeStreamMessages(n.messages, messages),
+            messages: updateStreamedAnswer(
+              n.messages,
+              answer,
+              discardAnswer,
+            ),
           };
+          if (persist) void storage.notebook(updated).catch(reportStorageError);
+          return updated;
         }),
       );
     setDraft("");
@@ -1553,7 +1550,13 @@ export default function App() {
     streaming.current = true;
     setStreamingMessageId(answer.id);
     abort.current = new AbortController();
-    refresh();
+    setNotebooks((list) =>
+      list.map((n) =>
+        n.id === target
+          ? { ...n, messages: [...n.messages, user, { ...answer }] }
+          : n,
+      ),
+    );
     try {
       const requestedPage = !imageQuestion
         ? explicitPage(question, selectedSources)
@@ -1706,21 +1709,9 @@ export default function App() {
             ? error.message
             : "Unable to send this question.",
         );
-      if (!answer.content) messages.pop();
+      discardAnswer = !answer.content;
     } finally {
-      refresh();
-      // Merge into the current notebook so notes edited during streaming remain intact.
-      setNotebooks((list) =>
-        list.map((n) => {
-          if (n.id !== target) return n;
-          const updated = {
-            ...n,
-            messages: mergeStreamMessages(n.messages, messages),
-          };
-          void storage.notebook(updated).catch(reportStorageError);
-          return updated;
-        }),
-      );
+      refresh(true);
       setBusy(false);
       streaming.current = false;
       setStreamingMessageId("");

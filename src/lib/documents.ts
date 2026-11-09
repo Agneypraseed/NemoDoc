@@ -121,12 +121,16 @@ async function parsePptx(
               : "ppt/slides/" + target;
           const image = zip.file(imagePath);
           if (image) {
-            const data = await image.async("uint8array");
-            if (data.length > 10000000)
+            const base64 = await image.async("base64");
+            const padding = base64.endsWith("==")
+              ? 2
+              : base64.endsWith("=")
+                ? 1
+                : 0;
+            if ((base64.length * 3) / 4 - padding > 10000000)
               throw new Error(
                 "An embedded slide image exceeds 10 MB. Export the deck to PDF first.",
               );
-            const base64 = await image.async("base64");
             const extension = target.split(".").pop()?.toLowerCase();
             elements.push({
               kind: "image",

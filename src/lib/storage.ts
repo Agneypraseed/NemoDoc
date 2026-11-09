@@ -1,20 +1,27 @@
 import { openDB } from "idb";
 import type { Annotation, Notebook, Source, StudyArtifact } from "../types";
 
-const db = openDB("nemodoc", 2, {
-  upgrade(database, oldVersion) {
-    if (oldVersion < 1) {
-      database.createObjectStore("notebooks", { keyPath: "id" });
-      database.createObjectStore("sources", { keyPath: "id" });
-      database.createObjectStore("annotations", { keyPath: "id" });
-    }
-    if (oldVersion < 2)
-      database.createObjectStore("artifacts", { keyPath: "id" });
-  },
-});
+let connection: ReturnType<typeof openDB> | undefined;
+function getDatabase() {
+  connection ??= openDB("nemodoc", 2, {
+    upgrade(database, oldVersion) {
+      if (oldVersion < 1) {
+        database.createObjectStore("notebooks", { keyPath: "id" });
+        database.createObjectStore("sources", { keyPath: "id" });
+        database.createObjectStore("annotations", { keyPath: "id" });
+      }
+      if (oldVersion < 2)
+        database.createObjectStore("artifacts", { keyPath: "id" });
+    },
+  }).catch((error) => {
+    connection = undefined;
+    throw error;
+  });
+  return connection;
+}
 export const storage = {
   async read() {
-    const database = await db;
+    const database = await getDatabase();
     const [notebooks, sources, annotations, artifacts] = await Promise.all([
       database.getAll("notebooks") as Promise<Notebook[]>,
       database.getAll("sources") as Promise<Source[]>,
@@ -24,16 +31,16 @@ export const storage = {
     return { notebooks, sources, annotations, artifacts };
   },
   async notebook(value: Notebook) {
-    await (await db).put("notebooks", value);
+    await (await getDatabase()).put("notebooks", value);
   },
   async source(value: Source) {
-    await (await db).put("sources", value);
+    await (await getDatabase()).put("sources", value);
   },
   async artifact(value: StudyArtifact) {
-    await (await db).put("artifacts", value);
+    await (await getDatabase()).put("artifacts", value);
   },
   async removeArtifact(id: string) {
-    await (await db).delete("artifacts", id);
+    await (await getDatabase()).delete("artifacts", id);
   },
   async restore(values: {
     notebooks: Notebook[];
@@ -41,7 +48,7 @@ export const storage = {
     annotations: Annotation[];
     artifacts: StudyArtifact[];
   }) {
-    const database = await db;
+    const database = await getDatabase();
     const tx = database.transaction(
       ["notebooks", "sources", "annotations", "artifacts"],
       "readwrite",
@@ -57,13 +64,13 @@ export const storage = {
     await tx.done;
   },
   async annotation(value: Annotation) {
-    await (await db).put("annotations", value);
+    await (await getDatabase()).put("annotations", value);
   },
   async removeAnnotation(id: string) {
-    await (await db).delete("annotations", id);
+    await (await getDatabase()).delete("annotations", id);
   },
   async replaceAnnotations(previous: Annotation[], next: Annotation[]) {
-    const tx = (await db).transaction("annotations", "readwrite");
+    const tx = (await getDatabase()).transaction("annotations", "readwrite");
     for (const a of previous)
       if (!next.some((n) => n.id === a.id)) await tx.store.delete(a.id);
     for (const a of next)
@@ -71,7 +78,7 @@ export const storage = {
     await tx.done;
   },
   async removeSource(id: string, preservedNotebook?: Notebook) {
-    const database = await db;
+    const database = await getDatabase();
     const tx = database.transaction(
       ["sources", "annotations", "notebooks"],
       "readwrite",

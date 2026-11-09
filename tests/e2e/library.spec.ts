@@ -1,5 +1,29 @@
 import { test, expect } from "./fixtures";
 
+test("library retry reopens browser storage after a failed connection", async ({
+  page,
+}) => {
+  await page.addInitScript(() => {
+    const open = indexedDB.open;
+    indexedDB.open = function (name, version) {
+      indexedDB.open = open;
+      const request = open.call(this, name, version);
+      request.addEventListener("upgradeneeded", () => {
+        request.transaction?.abort();
+      });
+      return request;
+    };
+  });
+  await page.goto("/notebooks");
+  await expect(page.getByRole("alert")).toContainText(
+    "Could not load your notebooks",
+  );
+  await page.getByRole("button", { name: "Try again" }).click();
+  await expect(
+    page.getByRole("region", { name: "Notebook library" }),
+  ).toContainText("No notebooks yet.");
+});
+
 test("library searches, sorts, creates and reopens persisted notebooks", async ({
   page,
 }) => {

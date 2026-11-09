@@ -2,8 +2,8 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import {
   editNotebookAnswer,
-  mergeStreamMessages,
   saveAnswerToNotes,
+  updateStreamedAnswer,
 } from "../src/lib/save-answer.ts";
 import type { Message, Source, Notebook } from "../src/types.ts";
 
@@ -121,7 +121,7 @@ test("rejects empty answers and answers without an associated question", () => {
   );
 });
 
-test("stream updates preserve the saved state of an earlier answer", () => {
+test("stream updates preserve prior answers and concurrent conversation changes", () => {
   const current: Message[] = [
     { id: "old", role: "assistant", content: "Old", savedToNotes: true },
     {
@@ -131,19 +131,21 @@ test("stream updates preserve the saved state of an earlier answer", () => {
       originalPrompt: "Could you explain what a basis is?",
     },
     { id: "new", role: "assistant", content: "Part" },
+    { id: "opened", role: "assistant", content: "Opened passage answer" },
   ];
-  const merged = mergeStreamMessages(current, [
-    { id: "old", role: "assistant", content: "Old" },
-    {
-      id: "question",
-      role: "user",
-      content: "Explain the basis definition concisely.",
-    },
-    { id: "new", role: "assistant", content: "Partial answer" },
-  ]);
+  const answer: Message = {
+    id: "new",
+    role: "assistant",
+    content: "Partial answer",
+  };
+  const merged = updateStreamedAnswer(current, answer);
   assert.equal(merged[0].savedToNotes, true);
   assert.equal(merged[1].originalPrompt, "Could you explain what a basis is?");
   assert.equal(merged[2].content, "Partial answer");
+  assert.equal(merged[3], current[3]);
+  const withoutTurn = current.filter(({ id }) => id !== answer.id);
+  assert.deepEqual(updateStreamedAnswer(withoutTurn, answer), withoutTurn);
+  assert.deepEqual(updateStreamedAnswer(current, answer, true), withoutTurn);
 });
 
 test("unfinished answers and invalid source pages cannot become saved evidence", () => {
@@ -210,15 +212,16 @@ test("editing a saved answer updates only its appended block and survives stale 
     changed.notebook.messages[1].citations,
     editMessages[1].citations,
   );
-  const merged = mergeStreamMessages(changed.notebook.messages, [
-    ...editMessages,
-    {
-      id: "stream",
-      role: "assistant",
-      content: "New partial",
-      incomplete: true,
-    },
-  ]);
+  const stream: Message = {
+    id: "stream",
+    role: "assistant",
+    content: "",
+    incomplete: true,
+  };
+  const merged = updateStreamedAnswer([...changed.notebook.messages, stream], {
+    ...stream,
+    content: "New partial",
+  });
   assert.equal(merged[1].content, "Revised words [1].");
   assert.equal(merged[1].savedToNotes, true);
   assert.equal(merged[1].editedAt, changed.notebook.messages[1].editedAt);
