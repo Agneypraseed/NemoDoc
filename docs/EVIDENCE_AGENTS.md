@@ -40,7 +40,7 @@ For optional email, configure SMTP in Connections and explicitly ask for an emai
 
 ## Local Docker setup
 
-Install Docker with Compose. Add local `.env` values for `POSTGRES_PASSWORD` and `AGENT_READ_PASSWORD` (use long URL-safe random passwords); optionally set `NEBIUS_API_KEY`. Never commit `.env`.
+Install Docker with Compose. Add local `.env` values for `POSTGRES_PASSWORD` and `AGENT_READ_PASSWORD` using long URL-safe random passwords. Compose also reads the Nebius and NVIDIA connection variables listed in `.env.example`. Keep `.env` out of Git.
 
 ```sh
 docker compose up --build
@@ -95,7 +95,7 @@ npm run build
 npm run test:e2e
 ```
 
-Set `TEST_DATABASE_URL` and `TEST_READ_DATABASE_URL` only to isolated test databases. The PostgreSQL suite resets its named fixture notebook. CI provisions PostgreSQL 17 and runs these checks without model credentials.
+Set `TEST_DATABASE_URL` and `TEST_READ_DATABASE_URL` only to isolated test databases. Provision PostgreSQL 17 before running the integration suite, which resets its named fixture notebook. These checks require no model credentials.
 
 Opt in to provider calls separately:
 

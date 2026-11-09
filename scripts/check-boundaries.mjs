@@ -1,7 +1,7 @@
 import ts from "typescript";
 import { builtinModules } from "node:module";
 import { readFileSync, readdirSync } from "node:fs";
-import { resolve, relative, dirname } from "node:path";
+import { resolve, relative, dirname, isAbsolute } from "node:path";
 import { fileURLToPath } from "node:url";
 
 const builtins = new Set(
@@ -37,17 +37,17 @@ export function violations(source, filename, root) {
       (specifier.startsWith(".")
         ? resolve(dirname(filename), specifier)
         : undefined);
+    const sourcePath = target && relative(resolve(root, "src"), target);
     const outside =
       target &&
-      !target.includes("node_modules/") &&
-      (relative(resolve(root, "src"), target).startsWith("..") ||
-        target.includes("/server/"));
+      !target.split(/[\\/]/).includes("node_modules") &&
+      (isAbsolute(sourcePath) || /^\.\.(?:[\\/]|$)/.test(sourcePath));
     const shared = /-types\.ts$/.test(filename);
     const uiDependency =
       shared &&
       (specifier === "react" ||
         specifier.startsWith("react/") ||
-        (target && /\/src\/(components|lib)\//.test(target)));
+        (sourcePath && /^(components|lib)[\\/]/.test(sourcePath)));
     if (
       specifier.startsWith("node:") ||
       builtins.has(specifier) ||

@@ -35,4 +35,4 @@ Playwright closes the server it started; each spec closes its own API server and
 
 ## Helpers
 
-`npm run verify:agents` invokes `scripts/verify-agents.mjs` on Windows, macOS and Linux; the legacy shell helper delegates to it. `npm run lint` checks source dependency boundaries and regression-tests the checker. `npm run verify` runs those checks, TypeScript, unit/API tests and build. CI also runs the browser suite and database integration checks. Keep feature descriptions aligned with the executable tests; use pstack's `/maintain-verification-skill` after changing journeys.
+`npm run verify:agents` invokes `scripts/verify-agents.mjs` on Windows, macOS and Linux. The legacy shell helper delegates to it. `npm run lint` checks source dependency boundaries and regression-tests the checker. `npm run verify` runs those checks, TypeScript, unit/API tests and the build. Run `npm run test:e2e` for the full browser suite and `npm run test:postgres` with a disposable PostgreSQL database for database integration. Keep feature descriptions aligned with the executable tests.

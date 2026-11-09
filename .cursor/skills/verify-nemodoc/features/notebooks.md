@@ -14,4 +14,4 @@ Run `npm run verify:agents -- library.spec.ts` with port 4179 reserved for the i
 
 ## Gotchas
 
-Included in the default verification command. Standard development Playwright can reuse an existing server outside CI; check ownership first and never point verification at personal storage. Browser contexts isolate IndexedDB; server data must also be disposable.
+Included in the default verification command. Use the Playwright-owned server and disposable server data. Fresh browser contexts isolate IndexedDB.

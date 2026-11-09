@@ -12,13 +12,13 @@ This is the setup for the built-in `@codex` agent invoked from a pull request co
 ## Environment configuration
 
 - Repository: `Agneypraseed/NemoDoc`
-- Runtime: Node.js 22 or newer
+- Runtime: Node.js 22.13 or newer
 - Image: default universal Linux image
 - Setup script, run from the repository root:
 
 ```bash
 set -euo pipefail
-node -e 'if (Number(process.versions.node.split(".")[0]) < 22) throw new Error("NemoDoc requires Node.js 22+")'
+node -e 'const [major, minor] = process.versions.node.split(".").map(Number); if (major < 22 || (major === 22 && minor < 13)) throw new Error("NemoDoc requires Node.js 22.13 or newer")'
 npm ci
 npx playwright install --with-deps chromium
 ```

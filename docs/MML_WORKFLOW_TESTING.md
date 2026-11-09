@@ -51,9 +51,9 @@ $env:NEMODOC_MML_WORKFLOWS_LIVE='1'
 npx playwright test tests/e2e/mml-workflows-live.spec.ts --output output/mml-live-browser-results
 ```
 
-It follows MML upload → synthetic notes → explicit snapshot sharing → the NVIDIA study workflow → structured focus/evidence inspection → proposal edit → approval → duplicate-safe Studio import → browser reload. It uses the saved notebook model key without loading SMTP credentials. A successful video is saved to ignored `output/mml-live-walkthrough.webm`; it is a real-model MML study walkthrough. Ordinary CI skips this paid/private-fixture test and continues using the original distributable synthetic workspace.
+It follows MML upload → synthetic notes → explicit snapshot sharing → the NVIDIA study workflow → structured focus/evidence inspection → proposal edit → approval → duplicate-safe Studio import → browser reload. It uses the saved notebook model key without loading SMTP credentials. A successful video is saved to ignored `output/mml-live-walkthrough.webm`. The standard browser suite skips this paid test unless explicitly enabled and uses the distributable synthetic workspace for routine coverage.
 
-To exercise the live multi-paper research workflow, import both PDFs linked under [Research example sources](../README.md#research-example-sources), approve their snapshots in Agent, select both papers, and run **Synthesize research**. Do not use the one-book MML fixture as a research comparison.
+To exercise the live multi-paper research workflow, import two related papers you can share with your configured model provider. Approve their snapshots in Agent, select both papers, and run **Synthesize research**.
 
 ## Live multi-agent book research
 

@@ -856,7 +856,7 @@ export function AgentPanel({
             Export agent data
           </button>
           <details className="agent-danger">
-            <summary>Erase all agent data</summary>
+            <summary>Clear personal agent data</summary>
             <p>
               Deletes all notebooks’ agent files, memories, cached text, tasks,
               plans, run history and receipts. Browser notebooks and connection
@@ -872,12 +872,12 @@ export function AgentPanel({
                     apiJSON("/api/agent/clear", {
                       confirm: "forget agent data",
                     }),
-                  "Agent history and cached context erased. Connection settings remain.",
+                  "Personal agent data cleared. Run traces and connection settings are retained.",
                 )
               }
             >
               <Trash2 size={14} />
-              Erase all agent data now
+              Clear personal agent data now
             </button>
           </details>
         </>

@@ -1,5 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { join } from "node:path";
 import { violations } from "./check-boundaries.mjs";
 const root = process.cwd();
 test("browser boundary covers static, dynamic, re-export, require and type imports", () => {
@@ -21,6 +22,13 @@ test("shared contracts reject UI dependencies but permit sibling contracts", () 
     violations(
       'import { useState } from "react"',
       `${root}/src/example-types.ts`,
+      root,
+    ).length,
+  );
+  assert.ok(
+    violations(
+      'import "./lib/nonexistent-browser-service"',
+      join(root, "src", "example-types.ts"),
       root,
     ).length,
   );
