@@ -113,10 +113,14 @@ export function createApp(
   const retriever = new SemanticRetriever(fetcher);
   app.disable("x-powered-by");
   app.use((req, res, next) => {
+    if (!isLocalHost(req.hostname))
+      return res
+        .status(403)
+        .json({ error: "Requests must use a local app address." });
     if (req.method === "POST" && req.headers.origin) {
       try {
         const origin = new URL(req.headers.origin);
-        if (!["localhost", "127.0.0.1", "[::1]"].includes(origin.hostname))
+        if (!isLocalHost(origin.hostname))
           return res
             .status(403)
             .json({ error: "Requests must come from the local app." });
@@ -169,7 +173,15 @@ export function createApp(
     },
   );
   app.locals.traceStore = traceStore;
-  void workspace.ready.then(() => agent.worker.recoverTraces());
+  void workspace.ready.then(
+    () =>
+      agent.worker
+        .recoverTraces()
+        .catch(() =>
+          console.warn("Could not recover interrupted agent run traces."),
+        ),
+    () => undefined, // Workspace initialization reports its own failure.
+  );
   app.get("/api/settings", (_req, res) => res.json(store.public()));
   app.get("/api/models", async (req, res) => {
     try {
@@ -401,13 +413,7 @@ export function createApp(
       ? selectedPageEvidence(sources, selection)
       : retrieve(
           sources,
-          question +
-            " " +
-            history
-              .filter((m) => m.role === "user")
-              .slice(-1)
-              .map((m) => m.content)
-              .join(" "),
+          questionWithHistory,
           10,
           !pageRequest || config.semantic,
         );
@@ -526,6 +532,7 @@ export function createApp(
         let buffer = "",
           segment = "";
         let finishReason: string | undefined;
+        let providerDone = false;
         const emitAnswer = (content: string) => {
           if (!content) return;
           segment += content;
@@ -533,10 +540,14 @@ export function createApp(
           send("delta", content);
         };
         const processLine = (line: string) => {
-          if (!line.startsWith("data:") || line.slice(5).trim() === "[DONE]")
+          if (!line.startsWith("data:")) return;
+          const data = line.slice(5).trim();
+          if (data === "[DONE]") {
+            providerDone = true;
             return;
+          }
           try {
-            const payload = JSON.parse(line.slice(5).trim());
+            const payload = JSON.parse(data);
             if (payload.error)
               throw new Error("The model stopped unexpectedly.");
             const choice = payload.choices?.[0];
@@ -562,6 +573,13 @@ export function createApp(
         }
         if (finishReason !== "length" || attempt === maxContinuations)
           emitAnswer(visible.finish());
+        if (!providerDone && !finishReason) {
+          send(
+            "error",
+            "The model connection closed before completing the answer.",
+          );
+          return res.end();
+        }
         if (!segment) {
           send(
             "error",
@@ -611,4 +629,10 @@ export function createApp(
     },
   );
   return app;
+}
+
+function isLocalHost(hostname: string | undefined) {
+  return ["localhost", "127.0.0.1", "[::1]"].includes(
+    hostname?.toLowerCase() ?? "",
+  );
 }

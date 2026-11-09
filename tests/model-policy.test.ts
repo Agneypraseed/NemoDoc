@@ -22,6 +22,19 @@ test("settings label provider text and vision Nemotron models by input modality"
   assert.equal(modelModality("nvidia/nemotron-nano-12b-v2-vl"), "Vision");
   assert.equal(modelModality("openbmb/MiniCPM-V-4_5"), "Vision");
 });
+test("malformed connection URLs are validation failures", () => {
+  const settings = new SettingsStore(config).value;
+  for (const field of [
+    "baseUrl",
+    "embeddingBaseUrl",
+    "visionBaseUrl",
+    "rerankUrl",
+  ])
+    assert.equal(
+      settingsSchema.safeParse({ ...settings, [field]: "malformed" }).success,
+      false,
+    );
+});
 test("missing local embedding runtime explains how to start it", async () => {
   const s = {
     ...new SettingsStore(config).value,

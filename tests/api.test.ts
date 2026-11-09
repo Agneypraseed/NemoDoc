@@ -1,6 +1,10 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import type { AddressInfo } from "node:net";
+import { get } from "node:http";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import path from "node:path";
 import { createApp, type Config } from "../server/app.ts";
 
 const config: Config = {
@@ -45,7 +49,22 @@ test("status does not expose credentials and missing key gives actionable error"
     assert.match((await response.json()).error, /NVIDIA_API_KEY/);
   });
 });
-test("request validation and remote browser origin checks reject invalid requests", async () => {
+test("workspace initialization errors do not cause an unhandled rejection", async () => {
+  const directory = mkdtempSync(path.join(tmpdir(), "nemodoc-workspace-"));
+  const workspaceFile = path.join(directory, "workspace.json");
+  try {
+    writeFileSync(workspaceFile, "{}");
+    const app = createApp(config, fetch, { workspaceFile });
+    await assert.rejects(
+      app.locals.workspace.ready,
+      /unsupported agent workspace format/,
+    );
+    await new Promise<void>((resolve) => setImmediate(resolve));
+  } finally {
+    rmSync(directory, { recursive: true, force: true });
+  }
+});
+test("request validation, Host and Origin checks reject invalid requests", async () => {
   await withApp(config, async (url) => {
     const invalid = await fetch(url + "/api/chat", {
       method: "POST",
@@ -62,6 +81,21 @@ test("request validation and remote browser origin checks reject invalid request
       body: JSON.stringify(body),
     });
     assert.equal(remote.status, 403);
+    const rebindingStatus = await new Promise<number | undefined>(
+      (resolve, reject) => {
+        get(
+          url + "/api/agent/workspace/fixture",
+          {
+            headers: { Host: "example.test" },
+          },
+          (response) => {
+            response.resume();
+            resolve(response.statusCode);
+          },
+        ).on("error", reject);
+      },
+    );
+    assert.equal(rebindingStatus, 403);
   });
 });
 test("NVIDIA request keeps key server-side, streams content, and omits reasoning", async () => {
@@ -521,6 +555,27 @@ test("local NIM can run without a key and empty scans do not trigger inference",
       });
       assert.equal(response.status, 422);
     },
+  );
+});
+test("a stream closed without a completion marker preserves partial text and reports an error", async () => {
+  const fetcher: typeof fetch = async () =>
+    new Response(
+      'data: {"choices":[{"delta":{"content":"Partial answer"}}]}\n\n',
+    );
+  await withApp(
+    { ...config, apiKey: "isolated-test-key" },
+    async (url) => {
+      const response = await fetch(url + "/api/chat", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(body),
+      });
+      const output = await response.text();
+      assert.match(output, /Partial answer/);
+      assert.match(output, /event: error/);
+      assert.doesNotMatch(output, /event: done/);
+    },
+    fetcher,
   );
 });
 test("provider auth and network failures give useful errors without secrets", async () => {

@@ -16,6 +16,14 @@ import {
   fixedDate,
 } from "./fixtures/evidence-workspace.ts";
 
+test("JSON workspace accepts notebook IDs that match inherited object names", async () => {
+  const repo = new JsonWorkspaceRepository();
+  await repo.transaction("fixture", (state) => state.notebookId);
+  assert.equal((await repo.read("toString")).notebookId, "toString");
+  await repo.transaction("toString", (state) => state.notebookId);
+  assert.deepEqual(await repo.ids(), ["fixture", "toString"]);
+});
+
 for (const finishAt of [8, 12])
   test(`valid proposal on call ${finishAt} completes without an extra model call or applied actions`, async () => {
     const { repo, service } = await workspaceSetup();

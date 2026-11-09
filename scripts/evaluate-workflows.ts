@@ -4,6 +4,7 @@ import { JsonWorkspaceRepository } from "../server/workspace/repository.ts";
 import { WorkspaceService } from "../server/workspace/service.ts";
 import { WorkspaceWorker } from "../server/workspace/worker.ts";
 import { SettingsStore } from "../server/settings.ts";
+import { modelEnvironment } from "../server/model-environment.ts";
 import { AgentConnectionStore } from "../server/agent-connections.ts";
 import { textReferences, evidenceIds } from "../server/workspace/evidence.ts";
 import {
@@ -17,12 +18,7 @@ if (process.env.NEMODOC_LIVE_EVAL !== "1")
     "Live evaluations cost provider tokens. Set NEMODOC_LIVE_EVAL=1 explicitly.",
   );
 const settings = new SettingsStore(
-  {
-    apiKey: process.env.NEBIUS_API_KEY || process.env.NVIDIA_API_KEY || "",
-    baseUrl:
-      process.env.NEBIUS_BASE_URL || "https://api.tokenfactory.nebius.com/v1",
-    model: process.env.NEBIUS_MODEL || "nvidia/Nemotron-3_5-Lightning",
-  },
+  modelEnvironment(process.env),
   "data/settings.json",
 );
 // Reuse configured model only; do not load SMTP credentials or any user's notes.

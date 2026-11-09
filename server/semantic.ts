@@ -3,6 +3,8 @@ import { retrieve, type Excerpt, type InputSource } from "./retrieval.ts";
 import { providerJSON, type RuntimeSettings } from "./settings.ts";
 import { providerKind } from "./providers.ts";
 
+const vectorCacheLimit = 12000;
+
 export function chunks(sources: InputSource[]): Excerpt[] {
   const result: Excerpt[] = [];
   for (const source of sources)
@@ -48,10 +50,12 @@ export class SemanticRetriever {
   private hash(text: string, settings: RuntimeSettings) {
     return createHash("sha256")
       .update(
-        settings.embeddingBaseUrl +
-          settings.embeddingModel +
-          settings.apiKey +
+        JSON.stringify([
+          settings.embeddingBaseUrl,
+          settings.embeddingModel,
+          settings.apiKey,
           text,
+        ]),
       )
       .digest("hex");
   }
@@ -65,15 +69,22 @@ export class SemanticRetriever {
       return { citations: retrieve(sources, question), mode: "keyword" };
     const passages = chunks(sources);
     if (!passages.length) return { citations: [], mode: "semantic" };
-    const missing = passages.filter(
-      (p) =>
-        !this.vectors.has(
-          this.hash(
-            this.embeddingInput(p.text, settings, p.sourceName),
-            settings,
-          ),
-        ),
-    );
+    // Keep this search's vectors even if concurrent searches evict the cache.
+    const vectors = new Map<string, number[]>();
+    const missingInputs = new Map<string, string>();
+    const keys = passages.map((passage) => {
+      const input = this.embeddingInput(
+        passage.text,
+        settings,
+        passage.sourceName,
+      );
+      const key = this.hash(input, settings);
+      const cached = this.vectors.get(key);
+      if (cached) vectors.set(key, cached);
+      else missingInputs.set(key, input);
+      return key;
+    });
+    const missing = [...missingInputs];
     for (let start = 0; start < missing.length; start += 32) {
       const batch = missing.slice(start, start + 32);
       const data = await providerJSON(
@@ -81,9 +92,7 @@ export class SemanticRetriever {
         settings.embeddingBaseUrl.replace(/\/$/, "") + "/embeddings",
         {
           model: settings.embeddingModel,
-          input: batch.map((p) =>
-            this.embeddingInput(p.text, settings, p.sourceName),
-          ),
+          input: batch.map(([, input]) => input),
           encoding_format: "float",
           ...(providerKind(settings.embeddingBaseUrl) === "nvidia"
             ? { input_type: "passage", truncate: "END" }
@@ -113,17 +122,7 @@ export class SemanticRetriever {
           )
         )
           throw new Error("The embedding endpoint returned invalid vectors.");
-        this.vectors.set(
-          this.hash(
-            this.embeddingInput(
-              batch[entry.index].text,
-              settings,
-              batch[entry.index].sourceName,
-            ),
-            settings,
-          ),
-          entry.embedding,
-        );
+        vectors.set(batch[entry.index][0], entry.embedding);
       }
     }
     const query = await providerJSON(
@@ -148,18 +147,23 @@ export class SemanticRetriever {
       !vector.every((n: unknown) => typeof n === "number" && Number.isFinite(n))
     )
       throw new Error("The query embedding is invalid.");
+    let invalidDimensions = false;
+    for (const [key, embedded] of vectors) {
+      if (embedded.length === vector.length) continue;
+      invalidDimensions = true;
+      if (this.vectors.get(key) === embedded) this.vectors.delete(key);
+    }
+    if (invalidDimensions)
+      throw new Error("The embedding dimensions do not match.");
+    for (const [key] of missing) this.vectors.set(key, vectors.get(key)!);
+    const oldest = this.vectors.keys();
+    while (this.vectors.size > vectorCacheLimit)
+      this.vectors.delete(oldest.next().value!);
     let selected = passages
-      .map((p) => {
-        const embedded = this.vectors.get(
-          this.hash(
-            this.embeddingInput(p.text, settings, p.sourceName),
-            settings,
-          ),
-        )!;
-        if (embedded.length !== vector.length)
-          throw new Error("The embedding dimensions do not match.");
-        return { ...p, score: cosine(vector, embedded) };
-      })
+      .map((p, index) => ({
+        ...p,
+        score: cosine(vector, vectors.get(keys[index])!),
+      }))
       .sort((a, b) => b.score - a.score)
       .slice(0, 20);
     if (settings.rerank) {
@@ -197,12 +201,10 @@ export class SemanticRetriever {
         )
       )
         throw new Error("The reranker returned an invalid result.");
-      selected = rankings
-        .filter((r) => Number.isInteger(r.index) && selected[r.index])
-        .map((r) => ({
-          ...selected[r.index],
-          score: r.logit ?? r.relevance_score ?? 0,
-        }));
+      selected = rankings.map((r) => ({
+        ...selected[r.index],
+        score: r.logit ?? r.relevance_score ?? 0,
+      }));
     }
     // Include a representative spread for overview questions, not just the closest passage.
     const overview = /summari[sz]e|overview|key ideas|study guide/i.test(
@@ -218,7 +220,6 @@ export class SemanticRetriever {
             q.sourceId === p.sourceId && q.page === p.page && q.text === p.text,
         ) === i,
     );
-    if (this.vectors.size > 12000) this.vectors.clear();
     return {
       citations: unique.map((p, i) => ({
         id: i + 1,

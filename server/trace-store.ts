@@ -49,7 +49,7 @@ const credentialField =
 const cleanSecrets = (value: string, secrets: string[]) => {
   let clean = value
     .replace(
-      /<(?:think|analysis|reasoning)>[\s\S]*?<\/(?:think|analysis|reasoning)>/gi,
+      /<(think|analysis|reasoning)>[\s\S]*?(?:<\/\1>|$)/gi,
       "[reasoning omitted]",
     )
     .replace(/\bBearer\s+[A-Za-z0-9._~+\/-]+=*/gi, "Bearer [redacted]")

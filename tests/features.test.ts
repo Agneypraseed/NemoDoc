@@ -343,6 +343,45 @@ test("semantic retrieval finds related language, caches passages, uses query/pas
   await assert.rejects(invalid.search(sources, "q", settings), /duplicate/);
 });
 
+test("an invalid embedding batch cannot poison the next search", async () => {
+  const passageInputs: string[][] = [];
+  const fetcher: typeof fetch = async (_url, init) => {
+    const { input, input_type } = JSON.parse(String(init?.body));
+    if (input_type === "passage") {
+      passageInputs.push(input);
+      if (passageInputs.length === 1)
+        return Response.json({
+          data: [
+            { index: 0, embedding: [1] },
+            { index: 1, embedding: [] },
+          ],
+        });
+    }
+    return Response.json({
+      data: input.map((_text: string, index: number) => ({
+        index,
+        embedding: [1, 0],
+      })),
+    });
+  };
+  const retriever = new SemanticRetriever(fetcher);
+  const settings = { ...new SettingsStore(config).value, semantic: true };
+  const repeatedPages = [{ ...sources[0], pages: ["same", "other", "same"] }];
+  await assert.rejects(
+    retriever.search(repeatedPages, "query", settings),
+    /invalid vectors/,
+  );
+  const result = await retriever.search(repeatedPages, "query", settings);
+  assert.deepEqual(passageInputs, [
+    ["same", "other"],
+    ["same", "other"],
+  ]);
+  assert.deepEqual(
+    result.citations.map((citation) => citation.page),
+    [1, 2, 3],
+  );
+});
+
 test("vision uses NVIDIA image_url content and OCR validates normalized regions and readable text", async () => {
   let request: any,
     content = "The bar chart shows a rising trend.";

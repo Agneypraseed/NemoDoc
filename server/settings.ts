@@ -19,8 +19,9 @@ export const endpoint = z
   .url()
   .max(2048)
   .refine((value) => {
-    const url = new URL(value);
+    const url = URL.parse(value);
     return (
+      url !== null &&
       !url.username &&
       !url.password &&
       !url.search &&
@@ -88,7 +89,12 @@ export class SettingsStore {
           this.value = {
             ...this.value,
             ...parsed.data,
-            apiKey: parsed.data.apiKey ?? config.apiKey,
+            apiKey:
+              parsed.data.apiKey ??
+              (new URL(parsed.data.baseUrl).origin ===
+              URL.parse(config.baseUrl)?.origin
+                ? config.apiKey
+                : ""),
           };
       } catch {
         console.warn(

@@ -114,9 +114,9 @@ export class JsonWorkspaceRepository implements WorkspaceRepository {
   transaction<T>(id: string, action: (state: WorkspaceState) => T): Promise<T> {
     const work = this.queue.then(() => {
       const state = structuredClone(this.states[id] ?? emptyWorkspace(id));
-      const result = action(state);
-      const next = { ...this.states, [id]: state };
+      const result = structuredClone(action(state));
       if (this.filename) {
+        const next = { ...this.states, [id]: state };
         mkdirSync(path.dirname(this.filename), { recursive: true });
         writeFileSync(
           this.filename + ".tmp",
@@ -125,8 +125,8 @@ export class JsonWorkspaceRepository implements WorkspaceRepository {
         );
         renameSync(this.filename + ".tmp", this.filename);
       }
-      this.states = next;
-      return structuredClone(result);
+      this.states[id] = state;
+      return result;
     });
     this.queue = work.catch(() => undefined);
     return work;

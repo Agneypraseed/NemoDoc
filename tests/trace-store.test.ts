@@ -57,7 +57,8 @@ test("trace spool is redacted, incrementally readable, measurable, and restart s
         choices: [
           {
             message: {
-              content: "PCA projects onto principal directions [1].",
+              content:
+                "PCA projects onto principal directions [1]. <think>truncated private model reasoning",
               reasoning_content: "private model reasoning must be omitted",
             },
           },
@@ -75,6 +76,7 @@ test("trace spool is redacted, incrementally readable, measurable, and restart s
     assert.ok(raw.includes("PCA projects onto principal directions"));
     assert.ok(!raw.includes(secret));
     assert.ok(!raw.includes("private reasoning"));
+    assert.ok(!raw.includes("truncated private model reasoning"));
     assert.ok(!raw.includes("reasoning_content"));
 
     const firstPage = await store.events("trace-fixture", traceId, 0, 3);

@@ -140,11 +140,14 @@ export class WorkspaceWorker {
         s.runs[i] = structuredClone(run);
       }),
     );
-    this.saveQueues.set(
-      run.id,
-      next.catch(() => {}),
-    );
-    await next;
+    const settled = next.catch(() => {});
+    this.saveQueues.set(run.id, settled);
+    try {
+      await next;
+    } finally {
+      if (this.saveQueues.get(run.id) === settled)
+        this.saveQueues.delete(run.id);
+    }
   }
   async cancel(notebookId: string, runId: string) {
     const queuedTrace = await this.service.repository.transaction(
@@ -192,13 +195,17 @@ export class WorkspaceWorker {
             parent = state.runs.find((r) => r.id === p?.runId);
           if (!parent) continue;
           await this.service.repository.transaction(id, (s) => {
-            const current = s.reviews.find((r) => r.id === review.id)!;
-            if (current.resultRunId) return;
+            const current = s.reviews.find((r) => r.id === review.id);
+            if (!current || current.status !== "pending" || current.resultRunId)
+              return;
+            const runId = randomUUID();
             const next: WorkflowRun = {
               ...structuredClone(parent),
-              id: randomUUID(),
-              prompt: review.prompt,
+              id: runId,
+              traceId: runId,
+              prompt: current.prompt,
               status: "queued",
+              stage: "queued",
               createdAt: now,
               startedAt: undefined,
               finishedAt: undefined,
@@ -208,6 +215,19 @@ export class WorkspaceWorker {
               steps: [],
               citations: [],
               evidence: [],
+              webEvidence: undefined,
+              researchTeam: parent.researchTeam?.map((agent) => ({
+                id: agent.id,
+                name: agent.name,
+                focus: agent.focus,
+                instructions: agent.instructions,
+                role: agent.role,
+                assignedModel: agent.assignedModel,
+                modelRoute: agent.modelRoute,
+                status: "queued",
+                stage: "queued",
+                citationIds: [],
+              })),
               usage: undefined,
             };
             s.runs.unshift(next);
@@ -410,9 +430,7 @@ export class WorkspaceWorker {
                   : {}),
               },
               controller.signal,
-              modelSpan
-                ? traceModelObserver(modelSpan)
-                : undefined,
+              modelSpan ? traceModelObserver(modelSpan) : undefined,
             );
           } catch (error) {
             await modelSpan?.finish("failed", {}, (error as Error).message);

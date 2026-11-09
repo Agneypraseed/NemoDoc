@@ -68,6 +68,15 @@ test("approved review survives restart and generates one new proposal without re
   await restarted.tick(dueAt + 2);
   state = await repo.read("fixture");
   assert.equal(state.runs.length, 2);
+  const result = state.runs.find(
+    (run) => run.id === state.reviews[0].resultRunId,
+  );
+  assert.ok(result);
+  assert.equal(result.traceId, result.id);
+  assert.notEqual(
+    result.traceId,
+    state.runs.find((run) => run.id === p.runId)?.traceId,
+  );
   assert.equal(state.reviews.length, 1);
   assert.equal(state.reviews[0].status, "completed");
   assert.equal(state.materials.length, 0);
