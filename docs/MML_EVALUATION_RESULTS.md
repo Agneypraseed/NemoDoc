@@ -1,4 +1,6 @@
-# MML workflow verification results
+# Archived MML workflow verification results
+
+This records the October 2026 implementation and test matrix. Current runners and Research journeys are described in [MML workflow testing](MML_WORKFLOW_TESTING.md). New summaries are written separately.
 
 Model: **nvidia/Nemotron-3_5-Lightning**, through the saved Nebius connection. Fixture revision: **mml-v2**. Run started: 2026-10-14T21:14:46.333Z. Core implementation commit at start: 42014cda6bedf652c8a05365c9904fab5217b7c3. Full inputs, provider response IDs/messages, token usage, tool steps, proposals and failures are retained locally in ignored `output/evaluations/`; no PDF, credentials or private notes are published here.
 

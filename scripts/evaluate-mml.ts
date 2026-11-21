@@ -59,6 +59,8 @@ const cases = process.env.EVAL_CASE
 if (!cases.length) throw new Error("Unknown case selection.");
 const report: any = {
   revision: "mml-v2",
+  provider: settings.value.baseUrl,
+  backend,
   implementationCommit: execFileSync("git", ["rev-parse", "HEAD"], {
     encoding: "utf8",
   }).trim(),
