@@ -276,6 +276,8 @@ export class WorkspaceWorker {
     const seen = new Set<string>();
     let actions = 0;
     let unparsedToolResponses = 0;
+    let approved:
+      Awaited<ReturnType<WorkspaceService["repository"]["read"]>> | undefined;
     const check = async () => {
       // Timers can be delayed while a laptop sleeps; enforce elapsed wall time
       // again before consuming a response or executing any returned tool.
@@ -284,12 +286,19 @@ export class WorkspaceWorker {
         controller.abort("timeout");
       }
       controller.signal.throwIfAborted();
-      const s = await this.service.repository.read(run.notebookId);
-      if (s.runs.find((r) => r.id === run.id)?.status === "interrupted")
+      const context = await this.service.repository.readRunContext(
+        run.notebookId,
+        run.id,
+      );
+      if (context.runs.find((r) => r.id === run.id)?.status === "interrupted")
         controller.abort("cancelled");
       controller.signal.throwIfAborted();
-      this.service.checkRun(s, run);
-      return s;
+      this.service.checkRun(context, run);
+      if (!approved) {
+        approved = await this.service.repository.read(run.notebookId);
+        this.service.checkRun(approved, run);
+      }
+      return { ...approved, proposals: context.proposals };
     };
     try {
       if (this.traces) {

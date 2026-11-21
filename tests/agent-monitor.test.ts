@@ -4,6 +4,10 @@ import type { AddressInfo } from "node:net";
 import { createApp } from "../server/app.ts";
 import { snapshot, selected } from "./fixtures/evidence-workspace.ts";
 import { PostgresWorkspaceRepository } from "../server/workspace/repository.ts";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import path from "node:path";
+import { randomUUID } from "node:crypto";
 
 const config = {
   apiKey: "notebook-fixture",
@@ -13,6 +17,60 @@ const config = {
 const noFetch = (async () => {
   throw new Error("Monitoring must not invoke inference");
 }) as typeof fetch;
+test("trace deletion requires confirmation, blocks active work, and scopes deletion to one notebook", async () => {
+  const directory = mkdtempSync(path.join(tmpdir(), "nemodoc-retention-api-"));
+  const app = createApp(config, noFetch, {
+    traceSpoolFile: path.join(directory, "traces.jsonl"),
+  });
+  await app.locals.workspace.ready;
+  const trace = await app.locals.traceStore.start({
+    traceId: randomUUID(),
+    notebookId: "fixture",
+    name: "Fixture",
+    runner: "personal_agent",
+    status: "running",
+    createdAt: 1,
+  });
+  await app.locals.traceStore.start({
+    traceId: randomUUID(),
+    notebookId: "foreign",
+    name: "Foreign",
+    runner: "personal_agent",
+    status: "completed",
+    createdAt: 1,
+  });
+  const server = app.listen(0, "127.0.0.1");
+  await new Promise<void>((resolve) => server.once("listening", resolve));
+  const base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+  const clear = (body: unknown) =>
+    fetch(base + "/api/agent/workspace/traces/clear", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(body),
+    });
+  try {
+    assert.equal(
+      (await clear({ notebookId: "fixture", confirm: false })).status,
+      400,
+    );
+    assert.equal(
+      (await clear({ notebookId: "fixture", confirm: true })).status,
+      409,
+    );
+    await trace.finish("completed");
+    assert.equal(
+      (await clear({ notebookId: "fixture", confirm: true })).status,
+      200,
+    );
+    assert.equal((await app.locals.traceStore.list("fixture")).length, 0);
+    assert.equal((await app.locals.traceStore.list("foreign")).length, 1);
+  } finally {
+    server.closeAllConnections();
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+    await app.locals.traceStore.close();
+    rmSync(directory, { recursive: true, force: true });
+  }
+});
 test("overview API keeps notebook runs scoped and strips credentials without loading approved PDF text", async (t) => {
   const app = createApp(config, noFetch);
   await app.locals.workspace.ready;

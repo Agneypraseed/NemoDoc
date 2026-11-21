@@ -66,6 +66,8 @@ export interface TraceEventPage {
 }
 
 export interface TraceMetrics {
+  /** Older stored/fixture responses may omit the completeness indicator. */
+  truncated?: boolean;
   since: number;
   totalRuns: number;
   completedRuns: number;

@@ -61,6 +61,9 @@ export function AgentDashboard({
     [error, setError] = useState("");
   const [selected, setSelected] = useState<DashboardTrace>();
   const [pricing, setPricing] = useState(false);
+  const [confirmClear, setConfirmClear] = useState(false);
+  const [clearing, setClearing] = useState(false);
+  const [cleared, setCleared] = useState(false);
   const [prices, setPrices] = useState<DashboardPrices>(() => {
     try {
       return readDashboardPrices(localStorage.getItem(priceKey));
@@ -103,6 +106,8 @@ export function AgentDashboard({
   }, [notebookId, days, revision]);
   useEffect(() => {
     setSelected(undefined);
+    setConfirmClear(false);
+    setCleared(false);
     setModel("");
     setStatus("");
   }, [notebookId]);
@@ -456,6 +461,63 @@ export function AgentDashboard({
           </p>
         </>
       )}
+      <details>
+        <summary>Activity retention</summary>
+        <p>
+          Activity logs and captured excerpts stay on this server until you
+          delete them. Deletion covers this notebook’s saved run traces for
+          every date. Saved notes, source permissions, tasks and study materials
+          stay available.
+        </p>
+        {confirmClear ? (
+          <div className="dashboard-actions">
+            <p>Delete all activity for this notebook?</p>
+            <button
+              type="button"
+              className="secondary-button"
+              disabled={clearing}
+              onClick={() => {
+                setClearing(true);
+                setError("");
+                void apiJSON("/api/agent/workspace/traces/clear", {
+                  notebookId,
+                  confirm: true,
+                })
+                  .then(() => {
+                    setConfirmClear(false);
+                    setSelected(undefined);
+                    setCleared(true);
+                    setRevision((value) => value + 1);
+                  })
+                  .catch((error: Error) => setError(error.message))
+                  .finally(() => setClearing(false));
+              }}
+            >
+              {clearing ? "Deleting activity…" : "Delete all notebook activity"}
+            </button>
+            <button
+              type="button"
+              className="text-button"
+              disabled={clearing}
+              onClick={() => setConfirmClear(false)}
+            >
+              Cancel
+            </button>
+          </div>
+        ) : (
+          <button
+            type="button"
+            className="text-button"
+            onClick={() => {
+              setCleared(false);
+              setConfirmClear(true);
+            }}
+          >
+            Delete activity…
+          </button>
+        )}
+        {cleared && <p role="status">Notebook activity deleted.</p>}
+      </details>
     </section>
   );
 }

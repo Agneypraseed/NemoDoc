@@ -121,6 +121,28 @@ export function registerWorkspace(
   });
   if (options.traces) {
     const notebookParam = (value: unknown) => scopeId.parse(value);
+    route("/api/agent/workspace/traces/clear", async (body) => {
+      const { notebookId } = z
+        .object({
+          notebookId: scopeId,
+          confirm: z.literal(true),
+        })
+        .strict()
+        .parse(body);
+      if (
+        app.locals.agent?.data.state.runs.some(
+          (run: { notebookId: string; status: string }) =>
+            run.notebookId === notebookId && run.status === "running",
+        ) ||
+        (await repository.readActivity(notebookId)).runs.some(
+          (run) => run.status === "running" || run.status === "queued",
+        )
+      )
+        throw new Error(
+          "Finish or cancel this notebook's active runs before deleting activity.",
+        );
+      return options.traces!.clear(notebookId);
+    });
     app.get("/api/agent/workspace/:notebookId/dashboard", async (req, res) => {
       try {
         await ready;

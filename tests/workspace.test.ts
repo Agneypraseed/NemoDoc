@@ -128,6 +128,32 @@ test("idle scheduler ticks do not reload approved PDF workspaces", async (t) => 
   assert.deepEqual(await repo.runnableIds(Date.now()), []);
   await repo.close();
 });
+test("workflow permission checks reuse one approved source snapshot and observe cancellation", async (t) => {
+  const { repo, service } = await workspaceSetup();
+  const run = await service.queue({
+    notebookId: "fixture",
+    workflow: "study_revision",
+    prompt: "Review notes",
+    ...selected(await repo.read("fixture")),
+  });
+  const read = t.mock.method(repo, "read");
+  const guards = t.mock.method(repo, "readRunContext");
+  let calls = 0;
+  const scripted = scriptedModel();
+  const worker = new WorkspaceWorker(service, async (url, init) => {
+    calls++;
+    if (calls === 2) await worker.cancel("fixture", run.id);
+    return scripted(url, init);
+  });
+  await worker.tick();
+  assert.ok(guards.mock.callCount() > 2);
+  // Scheduler/dispatch each load once; execution reads its evidence only once.
+  assert.ok(read.mock.callCount() <= 5, `full reads: ${read.mock.callCount()}`);
+  const result = (await repo.read("fixture")).runs[0];
+  assert.equal(result.status, "interrupted");
+  assert.equal(result.calls, 2);
+  assert.equal((await repo.read("fixture")).proposals.length, 0);
+});
 test("provider tool markup stays inert and fails clearly instead of burning twelve calls", async () => {
   const { repo, service } = await workspaceSetup();
   await service.queue({

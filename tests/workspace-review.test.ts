@@ -5,12 +5,65 @@ import { WorkspaceService } from "../server/workspace/service.ts";
 import { WorkspaceWorker } from "../server/workspace/worker.ts";
 import { AgentConnectionStore } from "../server/agent-connections.ts";
 import { SettingsStore } from "../server/settings.ts";
-import { legacySnapshots } from "../server/workspace/import.ts";
+import {
+  legacySnapshots,
+  preflightWorkspaceImport,
+} from "../server/workspace/import.ts";
 import {
   snapshot,
+  attempt,
   selected,
   scriptedModel,
 } from "./fixtures/evidence-workspace.ts";
+
+test("workspace imports preflight every notebook and attempt before writing the target", async () => {
+  const repo = new JsonWorkspaceRepository();
+  const service = new WorkspaceService(
+    repo,
+    new AgentConnectionStore(
+      new SettingsStore({
+        apiKey: "",
+        baseUrl: "http://localhost:8000/v1",
+        model: "nvidia/test-nemotron",
+      }),
+    ),
+  );
+  await service.snapshot(snapshot);
+  const original = await repo.read("fixture");
+  const first = { ...snapshot, title: "Changed title", attempts: [attempt] };
+  await assert.rejects(
+    preflightWorkspaceImport(
+      [
+        first,
+        {
+          ...snapshot,
+          notebookId: "second",
+          notes: [
+            {
+              ...snapshot.notes[0],
+              references: [{ sourceId: "missing", page: 1 }],
+            },
+          ],
+        },
+      ],
+      service,
+    ),
+    /reference|source|evidence/i,
+  );
+  assert.deepEqual(await repo.read("fixture"), original);
+  assert.deepEqual(await repo.ids(), ["fixture"]);
+  await assert.rejects(
+    preflightWorkspaceImport(
+      [{ ...first, attempts: [{ ...attempt, notebookId: "other" }] }],
+      service,
+    ),
+    /belong to their notebook/,
+  );
+  const inputs = await preflightWorkspaceImport([first], service);
+  assert.equal(inputs.length, 1);
+  assert.equal(inputs[0].attempts.length, 1);
+  assert.deepEqual(await repo.read("fixture"), original);
+});
 test("approved review survives restart and generates one new proposal without recursively applying actions", async () => {
   const repo = new JsonWorkspaceRepository();
   await repo.initialize();

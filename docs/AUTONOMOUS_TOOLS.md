@@ -42,6 +42,10 @@ Web specialists can discover papers or pages through the selected search provide
 
 ## Audit and privacy
 
+Traces remain until explicitly deleted through **Agent → Dashboard → Activity retention → Delete activity…**. Confirming deletion clears this notebook’s trace events, captured excerpts and spans for every date. Finish or cancel active work first. Exported logs and database backups have separate lifetimes.
+
+Extracted pages must match the discovered URL after harmless URL normalization, such as host case, default ports, fragments and dot segments. A different canonical URL, path, query or origin is rejected because providers do not supply a verifiable redirect chain.
+
 Markdown writes require each declared supporting citation ID to appear inline. JSON outputs must parse as JSON; their numeric arrays remain data and their provenance is retained in file metadata.
 
 Tool requests record their call ID, validation/rejection decision, result/error and timing. An allowed decision must reach PostgreSQL or the local JSONL spool before execution; both destinations failing blocks the action. Successful, rejected and failed outcomes appear in the activity inbox. Traces redact configured credentials and private model reasoning. They can contain approved text; inspect exports before sharing.

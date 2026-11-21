@@ -99,7 +99,14 @@ export class WorkspaceService {
         .digest("hex"),
     };
   }
-  checkRun(state: WorkspaceState, run: WorkflowRun) {
+  checkRun(
+    state: Pick<WorkspaceState, "revision"> & {
+      sources: { id: string }[];
+      notes: { id: string }[];
+      runs: { id: string; status: string }[];
+    },
+    run: WorkflowRun,
+  ) {
     for (const agent of run.researchTeam ?? [])
       if (agent.modelRoute) this.models.verify(agent.modelRoute);
     const persisted = state.runs.find((r) => r.id === run.id);

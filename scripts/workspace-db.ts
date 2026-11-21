@@ -1,11 +1,13 @@
 import "dotenv/config";
 import { readFileSync } from "node:fs";
 import { PostgresWorkspaceRepository } from "../server/workspace/repository.ts";
-import { snapshotSchema, quizAttemptSchema } from "../src/workspace-types.ts";
 import { WorkspaceService } from "../server/workspace/service.ts";
 import { AgentConnectionStore } from "../server/agent-connections.ts";
 import { SettingsStore } from "../server/settings.ts";
-import { legacySnapshots } from "../server/workspace/import.ts";
+import {
+  legacySnapshots,
+  preflightWorkspaceImport,
+} from "../server/workspace/import.ts";
 
 if (!process.env.DATABASE_URL || !process.env.AGENT_READ_DATABASE_URL)
   throw new Error("Configure DATABASE_URL and AGENT_READ_DATABASE_URL first.");
@@ -39,19 +41,11 @@ try {
         }),
       ),
     );
-    for (const state of states) {
-      const snapshot = snapshotSchema.parse({
-        notebookId: state.notebookId,
-        title: state.title,
-        sources: state.sources,
-        notes: state.notes,
-        consent: true,
-      });
-      await service.snapshot(snapshot);
-      for (const attempt of state.attempts ?? [])
-        await service.recordAttempt(
-          quizAttemptSchema.parse({ ...attempt, consent: true }),
-        );
+    const inputs = await preflightWorkspaceImport(states, service);
+    for (const input of inputs) {
+      await service.snapshot(input.snapshot);
+      for (const attempt of input.attempts)
+        await service.recordAttempt(attempt);
     }
     console.log(
       "Approved evidence imported idempotently. Original file preserved. Runs, approvals and deliveries were not replayed.",

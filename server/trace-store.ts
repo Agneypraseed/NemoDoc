@@ -7,6 +7,7 @@ import {
   openSync,
   readFileSync,
   renameSync,
+  statSync,
   writeFileSync,
   writeSync,
 } from "node:fs";
@@ -200,6 +201,12 @@ export class TraceStore {
   private serial: Promise<unknown> = Promise.resolve();
   private sequences = new Map<string, number>();
   private persistence: TracePersistence = "degraded";
+  private spoolCache?: {
+    signature: string;
+    events: TraceEvent[];
+    notebooks: Map<string, TraceEvent[]>;
+    traces: Map<string, TraceEvent[]>;
+  };
 
   constructor(
     databaseUrl: string | undefined,
@@ -264,7 +271,7 @@ export class TraceStore {
       } catch {
         // The spool may contain the matching root event during an outage.
       }
-    const root = this.readSpool()
+    const root = this.readSpool(undefined, traceId)
       .filter(
         (event) => event.traceId === traceId && event.type === "trace.started",
       )
@@ -372,7 +379,7 @@ export class TraceStore {
         // The spool remains the local source during an outage.
       }
     }
-    for (const event of this.readSpool())
+    for (const event of this.readSpool(undefined, traceId))
       if (event.traceId === traceId)
         sequence = Math.max(sequence, event.sequence);
     this.sequences.set(traceId, sequence);
@@ -385,24 +392,46 @@ export class TraceStore {
     return next;
   }
 
-  private readSpool(): TraceEvent[] {
+  private readSpool(notebookId?: string, traceId?: string): TraceEvent[] {
     if (!existsSync(this.spoolFile)) return [];
     try {
-      return readFileSync(this.spoolFile, "utf8")
-        .split("\n")
-        .filter(Boolean)
-        .flatMap((line) => {
-          try {
-            const value = JSON.parse(line) as TraceEvent;
-            return value.eventId &&
-              value.traceId &&
-              Number.isInteger(value.sequence)
-              ? [value]
-              : [];
-          } catch {
-            return [];
+      const stat = statSync(this.spoolFile);
+      const signature = `${stat.dev}:${stat.ino}:${stat.size}:${stat.mtimeMs}:${stat.ctimeMs}`;
+      if (this.spoolCache?.signature !== signature) {
+        const events = readFileSync(this.spoolFile, "utf8")
+          .split("\n")
+          .filter(Boolean)
+          .flatMap((line) => {
+            try {
+              const value = JSON.parse(line) as TraceEvent;
+              return value.eventId &&
+                value.traceId &&
+                Number.isInteger(value.sequence)
+                ? [value]
+                : [];
+            } catch {
+              return [];
+            }
+          });
+        const notebooks = new Map<string, TraceEvent[]>(),
+          traces = new Map<string, TraceEvent[]>();
+        for (const event of events) {
+          for (const [index, key] of [
+            [notebooks, event.notebookId],
+            [traces, event.traceId],
+          ] as const) {
+            const entries = index.get(key) ?? [];
+            entries.push(event);
+            index.set(key, entries);
           }
-        });
+        }
+        this.spoolCache = { signature, events, notebooks, traces };
+      }
+      return traceId
+        ? (this.spoolCache.traces.get(traceId) ?? [])
+        : notebookId
+          ? (this.spoolCache.notebooks.get(notebookId) ?? [])
+          : this.spoolCache.events;
     } catch {
       return [];
     }
@@ -418,6 +447,7 @@ export class TraceStore {
     } finally {
       closeSync(fd);
     }
+    this.spoolCache = undefined;
   }
 
   private async replayLocked() {
@@ -543,26 +573,54 @@ export class TraceStore {
     }
   }
 
-  async list(notebookId: string, limit = 100): Promise<TraceSummary[]> {
+  async list(
+    notebookId: string,
+    limit = 100,
+    filter: { since?: number; until?: number; traceId?: string } = {},
+  ): Promise<TraceSummary[]> {
     await this.flushSpool();
+    return this.selectTraces(notebookId, limit, filter);
+  }
+
+  private async selectTraces(
+    notebookId: string,
+    limit: number,
+    filter: { since?: number; until?: number; traceId?: string },
+  ): Promise<TraceSummary[]> {
     let rows: TraceSummary[] = [];
     if (this.pool)
       try {
         const result = await this.pool.query(
           `SELECT trace_id,notebook_id,runner,name,status,created_at,started_at,finished_at,duration_ms,error,metadata
-           FROM agent_traces WHERE notebook_id=$1 ORDER BY created_at DESC LIMIT $2`,
-          [notebookId, limit],
+           FROM agent_traces WHERE notebook_id=$1
+             AND ($3::bigint IS NULL OR created_at >= $3)
+             AND ($4::bigint IS NULL OR created_at <= $4)
+             AND ($5::uuid IS NULL OR trace_id=$5)
+           ORDER BY created_at DESC,trace_id LIMIT $2`,
+          [
+            notebookId,
+            Number.isFinite(limit) ? limit : null,
+            filter.since ?? null,
+            filter.until ?? null,
+            filter.traceId ?? null,
+          ],
         );
         rows = result.rows.map((row) => this.summaryFromRow(row));
       } catch {
         this.persistence = "degraded";
       }
     const merged = new Map(rows.map((row) => [row.traceId, row]));
-    for (const event of this.readSpool()) {
+    for (const event of this.readSpool(notebookId, filter.traceId)) {
       if (event.notebookId !== notebookId) continue;
       if (event.type === "trace.started") {
         const summary = rootFromPayload(event);
-        if (summary && !merged.has(summary.traceId))
+        if (
+          summary &&
+          (filter.since === undefined || summary.createdAt >= filter.since) &&
+          (filter.until === undefined || summary.createdAt <= filter.until) &&
+          (!filter.traceId || summary.traceId === filter.traceId) &&
+          !merged.has(summary.traceId)
+        )
           merged.set(summary.traceId, summary);
       }
       const existing = merged.get(event.traceId);
@@ -577,7 +635,10 @@ export class TraceStore {
           ...existing,
           status: event.payload.status as TraceStatus,
           finishedAt: event.at,
-          durationMs: Number(event.payload.durationMs) || undefined,
+          durationMs:
+            typeof event.payload.durationMs === "number"
+              ? event.payload.durationMs
+              : undefined,
           error:
             typeof event.payload.error === "string"
               ? event.payload.error
@@ -585,7 +646,10 @@ export class TraceStore {
         });
     }
     return [...merged.values()]
-      .sort((a, b) => b.createdAt - a.createdAt)
+      .sort(
+        (a, b) =>
+          b.createdAt - a.createdAt || a.traceId.localeCompare(b.traceId),
+      )
       .slice(0, limit)
       .map((row) => ({ ...row, persistence: this.persistence }));
   }
@@ -595,20 +659,7 @@ export class TraceStore {
     traceId: string,
   ): Promise<TraceDetail | undefined> {
     await this.flushSpool();
-    let summary = (await this.list(notebookId, 1000)).find(
-      (t) => t.traceId === traceId,
-    );
-    if (!summary && this.pool)
-      try {
-        const result = await this.pool.query(
-          `SELECT trace_id,notebook_id,runner,name,status,created_at,started_at,finished_at,duration_ms,error,metadata
-           FROM agent_traces WHERE notebook_id=$1 AND trace_id=$2`,
-          [notebookId, traceId],
-        );
-        if (result.rows[0]) summary = this.summaryFromRow(result.rows[0]);
-      } catch {
-        this.persistence = "degraded";
-      }
+    const summary = (await this.list(notebookId, 1, { traceId }))[0];
     if (!summary) return;
     let spans: TraceSpan[] = [];
     if (this.pool)
@@ -623,7 +674,9 @@ export class TraceStore {
         this.persistence = "degraded";
       }
     const byId = new Map(spans.map((span) => [span.spanId, span]));
-    for (const event of this.readSpool().filter((e) => e.traceId === traceId)) {
+    for (const event of this.readSpool(undefined, traceId).filter(
+      (e) => e.notebookId === notebookId && e.traceId === traceId,
+    )) {
       if (event.type === "span.started") {
         const span = event.payload.span as TraceSpan;
         if (!byId.has(span.spanId)) byId.set(span.spanId, span);
@@ -674,7 +727,7 @@ export class TraceStore {
         this.persistence = "degraded";
       }
     const byId = new Map(events.map((event) => [event.eventId, event]));
-    for (const event of this.readSpool())
+    for (const event of this.readSpool(undefined, traceId))
       if (
         event.notebookId === notebookId &&
         event.traceId === traceId &&
@@ -697,10 +750,7 @@ export class TraceStore {
     since: number,
     until: number,
   ): Promise<AgentDashboardData> {
-    const recent = await this.list(notebookId, 5001);
-    const found = recent.filter(
-      (t) => t.createdAt >= since && t.createdAt <= until,
-    );
+    const found = await this.list(notebookId, 5001, { since, until });
     const traces = found.slice(0, 5000);
     const ids = new Set(traces.map((t) => t.traceId));
     const types = [
@@ -729,7 +779,7 @@ export class TraceStore {
       }
     }
     const events = new Map(rows.map((event) => [event.eventId, event]));
-    for (const event of this.readSpool()) {
+    for (const event of this.readSpool(notebookId)) {
       if (
         event.notebookId === notebookId &&
         ids.has(event.traceId) &&
@@ -745,7 +795,7 @@ export class TraceStore {
       persistence: this.persistence,
       truncated:
         queryFailed ||
-        recent.length > 5000 ||
+        found.length > 5000 ||
         events.size > 100000 ||
         (!!this.pool && this.persistence === "degraded"),
       traces: dashboardTraces(
@@ -759,14 +809,40 @@ export class TraceStore {
     notebookId: string,
     since = Date.now() - 30 * 86400000,
   ): Promise<TraceMetrics> {
-    const traces = (await this.list(notebookId, 10000)).filter(
-      (trace) => trace.createdAt >= since,
-    );
-    let allEvents: TraceEvent[] = [];
-    for (const trace of traces) {
-      const page = await this.events(notebookId, trace.traceId, 0, 10000);
-      allEvents.push(...page.events);
-    }
+    const found = await this.list(notebookId, 10001, { since });
+    const traces = found.slice(0, 10000);
+    const ids = new Set(traces.map((trace) => trace.traceId));
+    const types = [
+      "model.request",
+      "model.response",
+      "tool.call",
+      "citation.validation",
+    ];
+    let rows: TraceEvent[] = [];
+    if (this.pool && ids.size)
+      rows = (
+        await this.pool.query(
+          `SELECT event_id,trace_id,sequence,notebook_id,span_id,at,event_type,attempt,
+             jsonb_build_object('httpStatus',payload->'httpStatus',
+               'promptTokens',payload->'promptTokens','completionTokens',payload->'completionTokens',
+               'valid',payload->'valid') AS payload
+           FROM agent_trace_events WHERE notebook_id=$1 AND trace_id=ANY($2::uuid[])
+             AND event_type=ANY($3::text[])
+           ORDER BY at,event_id LIMIT 100001`,
+          [notebookId, [...ids], types],
+        )
+      ).rows.map((row) => this.eventFromRow(row));
+    const events = new Map(rows.map((event) => [event.eventId, event]));
+    for (const event of this.readSpool(notebookId))
+      if (
+        event.notebookId === notebookId &&
+        ids.has(event.traceId) &&
+        types.includes(event.type)
+      )
+        events.set(event.eventId, event);
+    const allEvents = [...events.values()]
+      .sort((a, b) => a.at - b.at || a.eventId.localeCompare(b.eventId))
+      .slice(0, 100000);
     const completed = traces.filter((t) => t.status === "completed").length;
     const failed = traces.filter((t) => t.status === "failed").length;
     const interrupted = traces.filter((t) => t.status === "interrupted").length;
@@ -810,7 +886,68 @@ export class TraceStore {
       citationChecksPassed: passed,
       citationChecksFailed: failedChecks,
       persistence: this.persistence,
+      truncated:
+        found.length > 10000 ||
+        events.size > 100000 ||
+        (!!this.pool && this.persistence === "degraded"),
     };
+  }
+
+  async clear(notebookId: string) {
+    await this.flushSpool();
+    return this.exclusive(async () => {
+      const traces = await this.selectTraces(notebookId, Infinity, {});
+      if (
+        traces.some(
+          (trace) => trace.status === "running" || trace.status === "queued",
+        )
+      )
+        throw new Error(
+          "Finish or cancel this notebook's active runs before deleting activity.",
+        );
+      const client = await this.pool?.connect();
+      try {
+        if (client) {
+          await client.query("BEGIN");
+          const active = await client.query(
+            "SELECT 1 FROM agent_traces WHERE notebook_id=$1 AND status IN ('running','queued') LIMIT 1",
+            [notebookId],
+          );
+          if (active.rows.length)
+            throw new Error(
+              "Finish or cancel this notebook's active runs before deleting activity.",
+            );
+          await client.query("DELETE FROM agent_traces WHERE notebook_id=$1", [
+            notebookId,
+          ]);
+        }
+        if (existsSync(this.spoolFile)) {
+          // Preserve malformed lines and every other notebook verbatim.
+          const retained = readFileSync(this.spoolFile, "utf8")
+            .split("\n")
+            .filter((line) => {
+              try {
+                return JSON.parse(line).notebookId !== notebookId;
+              } catch {
+                return true;
+              }
+            })
+            .join("\n");
+          const temporary = `${this.spoolFile}.retained`;
+          writeFileSync(temporary, retained, { mode: 0o600 });
+          renameSync(temporary, this.spoolFile);
+          this.spoolCache = undefined;
+        }
+        await client?.query("COMMIT");
+        for (const trace of traces) this.sequences.delete(trace.traceId);
+        return { ok: true, deleted: traces.length };
+      } catch (error) {
+        await client?.query("ROLLBACK");
+        throw error;
+      } finally {
+        client?.release();
+      }
+    });
   }
 
   private async flushSpool() {

@@ -2,6 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import {
   mkdtempSync,
+  mkdirSync,
   readFileSync,
   rmSync,
   statSync,
@@ -11,7 +12,10 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { randomUUID } from "node:crypto";
 import { Pool } from "pg";
-import { PostgresWorkspaceRepository } from "../server/workspace/repository.ts";
+import {
+  JsonWorkspaceRepository,
+  PostgresWorkspaceRepository,
+} from "../server/workspace/repository.ts";
 import { WorkspaceService } from "../server/workspace/service.ts";
 import { WorkspaceWorker } from "../server/workspace/worker.ts";
 import { AgentConnectionStore } from "../server/agent-connections.ts";
@@ -196,6 +200,12 @@ test("PostgreSQL 17: migrations, SQL filters/aggregates, role boundary, approval
         /append-only/,
       );
       await assert.rejects(
+        repo.pool.query("DELETE FROM agent_trace_events WHERE trace_id=$1", [
+          traceId,
+        ]),
+        /append-only/,
+      );
+      await assert.rejects(
         reader.query("SELECT * FROM agent_traces LIMIT 1"),
         /permission denied/,
       );
@@ -203,6 +213,25 @@ test("PostgreSQL 17: migrations, SQL filters/aggregates, role boundary, approval
         reader.query("SELECT * FROM agent_trace_events LIMIT 1"),
         /permission denied/,
       );
+      mkdirSync(spool + ".retained");
+      await assert.rejects(online.clear(`trace-${traceId}`));
+      assert.equal(
+        (await online.detail(`trace-${traceId}`, traceId))?.traceId,
+        traceId,
+      );
+      rmSync(spool + ".retained", { recursive: true });
+      await online.clear(`trace-${traceId}`);
+      assert.equal(await online.detail(`trace-${traceId}`, traceId), undefined);
+      assert.equal(
+        (
+          await repo.pool.query(
+            "SELECT count(*)::int AS count FROM agent_trace_events WHERE trace_id=$1",
+            [traceId],
+          )
+        ).rows[0].count,
+        0,
+      );
+      await online.clear(`trace-${traceId}`);
       await online.close();
     } finally {
       rmSync(traceDirectory, { recursive: true, force: true });
@@ -374,5 +403,77 @@ test("PostgreSQL 17: migrations, SQL filters/aggregates, role boundary, approval
   } finally {
     await reader.end();
     await repo.close();
+  }
+});
+
+test("JSON and PostgreSQL return identical duplicate-free evidence and title-aware quiz aggregates", async () => {
+  if (!process.env.TEST_DATABASE_URL || !process.env.TEST_READ_DATABASE_URL)
+    throw new Error("Use isolated test database URLs.");
+  const postgres = new PostgresWorkspaceRepository(
+    process.env.TEST_DATABASE_URL,
+    process.env.TEST_READ_DATABASE_URL,
+  );
+  const json = new JsonWorkspaceRepository();
+  const id = `parity-${randomUUID()}`;
+  const connections = new AgentConnectionStore(
+    new SettingsStore({
+      apiKey: "",
+      baseUrl: "http://localhost:8000/v1",
+      model: "nvidia/test-nemotron",
+    }),
+  );
+  try {
+    await postgres.initialize();
+    for (const repository of [json, postgres]) {
+      const service = new WorkspaceService(repository, connections);
+      const notes = snapshot.notes.map((note) => ({
+        ...note,
+        references: [...note.references, ...note.references],
+      }));
+      await service.snapshot({ ...snapshot, notebookId: id, notes });
+      for (const [index, title] of [
+        "Original title",
+        "Renamed title",
+      ].entries())
+        await service.recordAttempt({
+          ...attempt,
+          notebookId: id,
+          id: `attempt-${index}`,
+          title,
+          answers: attempt.answers.map((answer) => ({
+            ...answer,
+            references: [...answer.references, ...answer.references],
+          })),
+        });
+    }
+    const scope = selected(await json.read(id));
+    assert.deepEqual(
+      await json.queryNotes(id, scope, { limit: 20 }),
+      await postgres.queryNotes(id, scope, { limit: 20 }),
+    );
+    assert.deepEqual(
+      await json.queryProgress(id, scope),
+      await postgres.queryProgress(id, scope),
+    );
+    const run = await new WorkspaceService(postgres, connections).queue({
+      notebookId: id,
+      workflow: "study_revision",
+      prompt: "Synthetic task",
+      ...scope,
+    });
+    const context = await postgres.readRunContext(id, run.id);
+    assert.equal(context.revision, (await postgres.read(id)).revision);
+    assert.deepEqual(
+      context.sources.map((source) => source.id).sort(),
+      [...scope.sourceIds].sort(),
+    );
+    assert.equal(context.runs[0].status, "queued");
+    assert.ok(context.sources.every((source) => !("pages" in source)));
+  } finally {
+    await postgres.pool.query("DELETE FROM workspace_notebooks WHERE id=$1", [
+      id,
+    ]);
+    await postgres.close();
+    await json.close();
   }
 });

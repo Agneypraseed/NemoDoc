@@ -348,7 +348,14 @@ export class WebResearch {
       })
       .safeParse(normalized);
     const result = parsed.success
-      ? parsed.data.results.find((r) => r.url === url)
+      ? parsed.data.results.find((r) => {
+          // URL parsing normalizes host case, default ports and dot segments.
+          // A provider's canonical/redirect URL is not a verified redirect chain.
+          const returned = URL.parse(r.url);
+          if (!returned || returned.username || returned.password) return false;
+          returned.hash = "";
+          return returned.href === url;
+        })
       : undefined;
     if (!result?.raw_content.trim())
       throw new Error(

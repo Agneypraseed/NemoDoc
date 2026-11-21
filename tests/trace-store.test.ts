@@ -1,10 +1,143 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import {
+  appendFileSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { randomUUID } from "node:crypto";
 import { TraceStore } from "../server/trace-store.ts";
+import type { TraceEvent } from "../src/trace-types.ts";
+
+test("historical trace ranges, details and metrics remain complete beyond former limits", async () => {
+  const directory = mkdtempSync(path.join(tmpdir(), "nemodoc-trace-history-"));
+  try {
+    const filename = path.join(directory, "events.jsonl");
+    const events: TraceEvent[] = [];
+    const oldId = randomUUID();
+    for (let index = 0; index < 5003; index++) {
+      const traceId = index === 0 ? oldId : randomUUID();
+      events.push({
+        eventId: randomUUID(),
+        traceId,
+        notebookId: "history",
+        sequence: 1,
+        at: index + 1,
+        type: "trace.started",
+        payload: {
+          root: {
+            traceId,
+            notebookId: "history",
+            name: "Synthetic trace",
+            runner: "personal_agent",
+            status: "completed",
+            createdAt: index + 1,
+          },
+        },
+      });
+    }
+    for (let index = 0; index < 10003; index++)
+      events.push({
+        eventId: randomUUID(),
+        traceId: oldId,
+        notebookId: "history",
+        sequence: index + 2,
+        at: 1,
+        type: "model.request",
+        payload: {},
+      });
+    writeFileSync(
+      filename,
+      events.map((event) => JSON.stringify(event)).join("\n") + "\n",
+    );
+    const store = new TraceStore(undefined, filename);
+    assert.equal((await store.detail("history", oldId))?.traceId, oldId);
+    assert.equal(await store.detail("foreign", oldId), undefined);
+    const dashboard = await store.dashboard("history", 1, 1);
+    assert.equal(dashboard.traces.length, 1);
+    assert.equal(dashboard.traces[0].traceId, oldId);
+    assert.equal(dashboard.truncated, false);
+    assert.equal((await store.metrics("history", 0)).modelCalls, 10003);
+    assert.equal((await store.metrics("history", 0)).totalRuns, 5003);
+    assert.equal((await store.metrics("history", 0)).truncated, false);
+    appendFileSync(
+      filename,
+      JSON.stringify({
+        ...events[0],
+        eventId: randomUUID(),
+        sequence: 10005,
+        type: "trace.finished",
+        payload: { status: "failed", durationMs: 0 },
+      }) + "\n",
+    );
+    assert.equal((await store.detail("history", oldId))?.status, "failed");
+    assert.equal((await store.detail("history", oldId))?.durationMs, 0);
+    const newer = Array.from({ length: 5000 }, (_, index) => {
+      const traceId = randomUUID();
+      return {
+        ...events[0],
+        eventId: randomUUID(),
+        traceId,
+        payload: {
+          root: {
+            ...(events[0].payload.root as object),
+            traceId,
+            createdAt: index + 5004,
+          },
+        },
+      };
+    });
+    appendFileSync(
+      filename,
+      newer.map((event) => JSON.stringify(event)).join("\n") + "\n",
+    );
+    const limited = await store.metrics("history", 0);
+    assert.equal(limited.totalRuns, 10000);
+    assert.equal(limited.truncated, true);
+  } finally {
+    rmSync(directory, { recursive: true, force: true });
+  }
+});
+
+test("explicit trace deletion rejects active work and preserves other notebooks across restart", async (t) => {
+  t.mock.method(console, "info", () => {});
+  const directory = mkdtempSync(path.join(tmpdir(), "nemodoc-trace-delete-"));
+  try {
+    const filename = path.join(directory, "events.jsonl");
+    const store = new TraceStore(undefined, filename);
+    const trace = await store.start({
+      traceId: randomUUID(),
+      notebookId: "delete",
+      name: "Active",
+      runner: "personal_agent",
+      status: "running",
+      createdAt: 1,
+    });
+    await assert.rejects(store.clear("delete"), /active runs/);
+    await trace.finish("completed");
+    await store.start({
+      traceId: randomUUID(),
+      notebookId: "keep",
+      name: "Keep",
+      runner: "personal_agent",
+      status: "completed",
+      createdAt: 1,
+    });
+    await store.clear("delete");
+    assert.equal((await store.list("delete")).length, 0);
+    assert.equal((await store.list("keep")).length, 1);
+    const restarted = new TraceStore(undefined, filename);
+    assert.equal((await restarted.list("delete")).length, 0);
+    assert.equal((await restarted.list("keep")).length, 1);
+    await restarted.clear("delete");
+  } finally {
+    rmSync(directory, { recursive: true, force: true });
+  }
+});
 
 test("trace spool is redacted, incrementally readable, measurable, and restart safe", async (t) => {
   const directory = mkdtempSync(path.join(tmpdir(), "nemodoc-traces-"));

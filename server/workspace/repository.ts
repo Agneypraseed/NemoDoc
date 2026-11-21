@@ -23,6 +23,14 @@ export type WorkspaceActivity = Pick<
   WorkspaceState,
   "runs" | "proposals" | "outbox"
 >;
+export interface WorkspaceRunContext {
+  notebookId: string;
+  revision: string;
+  sources: { id: string }[];
+  notes: { id: string }[];
+  runs: { id: string; status: string }[];
+  proposals: WorkspaceState["proposals"];
+}
 export interface WorkspaceRepository {
   readonly kind: "json" | "postgres";
   initialize(): Promise<void>;
@@ -30,6 +38,7 @@ export interface WorkspaceRepository {
   runnableIds(now: number): Promise<string[]>;
   read(id: string): Promise<WorkspaceState>;
   readActivity(id: string): Promise<WorkspaceActivity>;
+  readRunContext(id: string, runId: string): Promise<WorkspaceRunContext>;
   transaction<T>(id: string, action: (state: WorkspaceState) => T): Promise<T>;
   queryNotes(
     id: string,
@@ -48,13 +57,19 @@ export interface WorkspaceRepository {
   ): Promise<Record<string, unknown>[]>;
   close(): Promise<void>;
 }
+const uniqueReferences = (references: WorkspaceNote["references"]) =>
+  [
+    ...new Map(
+      references.map((ref) => [JSON.stringify([ref.sourceId, ref.page]), ref]),
+    ).values(),
+  ].sort((a, b) => a.sourceId.localeCompare(b.sourceId) || a.page - b.page);
 export const noteRecord = (n: WorkspaceNote) => ({
   id: n.id,
   title: n.title,
   text: n.text,
   kind: n.kind,
   tags: n.tags,
-  references: n.references,
+  references: uniqueReferences(n.references),
   savedAt: n.savedAt ?? null,
 });
 export class JsonWorkspaceRepository implements WorkspaceRepository {
@@ -111,6 +126,23 @@ export class JsonWorkspaceRepository implements WorkspaceRepository {
       outbox: state.outbox.filter((o) => proposalIds.has(o.proposalId)),
     });
   }
+  async readRunContext(
+    id: string,
+    runId: string,
+  ): Promise<WorkspaceRunContext> {
+    await this.queue;
+    const state = this.states[id] ?? emptyWorkspace(id);
+    return structuredClone({
+      notebookId: id,
+      revision: state.revision,
+      sources: state.sources.map(({ id }) => ({ id })),
+      notes: state.notes.map(({ id }) => ({ id })),
+      runs: state.runs
+        .filter((run) => run.id === runId)
+        .map(({ id, status }) => ({ id, status })),
+      proposals: state.proposals.filter((proposal) => proposal.runId === runId),
+    });
+  }
   transaction<T>(id: string, action: (state: WorkspaceState) => T): Promise<T> {
     const work = this.queue.then(() => {
       const state = structuredClone(this.states[id] ?? emptyWorkspace(id));
@@ -160,7 +192,12 @@ export class JsonWorkspaceRepository implements WorkspaceRepository {
       result = new Map<string, Record<string, unknown>>();
     for (const attempt of state.attempts)
       for (const answer of attempt.answers)
-        for (const ref of answer.references) {
+        for (const ref of new Map(
+          answer.references.map((ref) => [
+            JSON.stringify([ref.sourceId, ref.page]),
+            ref,
+          ]),
+        ).values()) {
           if (
             !scope.sourceIds.includes(ref.sourceId) ||
             (sourceId && sourceId !== ref.sourceId)
@@ -168,6 +205,7 @@ export class JsonWorkspaceRepository implements WorkspaceRepository {
             continue;
           const key = JSON.stringify([
             attempt.artifactId,
+            attempt.title,
             ref.sourceId,
             ref.page,
           ]);
@@ -185,14 +223,17 @@ export class JsonWorkspaceRepository implements WorkspaceRepository {
             Number(row.mistakes) + Number(answer.selected !== answer.correct);
           row.attemptIds = [
             ...new Set([...(row.attemptIds as string[]), attempt.id]),
-          ];
+          ].sort();
           result.set(key, row);
         }
     return [...result.values()]
       .sort(
         (a, b) =>
           Number(b.mistakes) - Number(a.mistakes) ||
-          JSON.stringify(a).localeCompare(JSON.stringify(b)),
+          String(a.artifactId).localeCompare(String(b.artifactId)) ||
+          String(a.title).localeCompare(String(b.title)) ||
+          String(a.sourceId).localeCompare(String(b.sourceId)) ||
+          Number(a.page) - Number(b.page),
       )
       .slice(0, 51);
   }
@@ -439,6 +480,31 @@ export class PostgresWorkspaceRepository implements WorkspaceRepository {
       c.release();
     }
   }
+  async readRunContext(
+    id: string,
+    runId: string,
+  ): Promise<WorkspaceRunContext> {
+    // One statement uses one MVCC snapshot and excludes source text/quiz history.
+    const result = await this.pool.query(
+      `SELECT revision,
+         (SELECT COALESCE(jsonb_agg(jsonb_build_object('id',s.id)),'[]') FROM workspace_sources s WHERE s.notebook_id=n.id) AS sources,
+         (SELECT COALESCE(jsonb_agg(jsonb_build_object('id',s.id)),'[]') FROM workspace_notes s WHERE s.notebook_id=n.id) AS notes,
+         (SELECT COALESCE(jsonb_agg(jsonb_build_object('id',r.id,'status',r.status)),'[]') FROM workspace_runs r WHERE r.notebook_id=n.id AND r.id=$2) AS runs,
+         (SELECT COALESCE(jsonb_agg(p.payload),'[]') FROM workspace_proposals p WHERE p.notebook_id=n.id AND p.run_id=$2) AS proposals
+       FROM workspace_notebooks n WHERE n.id=$1`,
+      [id, runId],
+    );
+    return {
+      notebookId: id,
+      ...(result.rows[0] ?? {
+        revision: "",
+        sources: [],
+        notes: [],
+        runs: [],
+        proposals: [],
+      }),
+    };
+  }
   async readActivity(id: string): Promise<WorkspaceActivity> {
     // Dashboard polling must not load approved PDF pages, notes or quiz answers.
     const c = await this.pool.connect();
@@ -653,6 +719,7 @@ export class PostgresWorkspaceRepository implements WorkspaceRepository {
     ).rows;
     return rows.map((r) => ({
       ...r,
+      references: uniqueReferences(r.references),
       savedAt: r.savedAt === null ? null : Number(r.savedAt),
     }));
   }
@@ -663,7 +730,7 @@ export class PostgresWorkspaceRepository implements WorkspaceRepository {
       count(*)::integer AS answered,count(*) FILTER(WHERE selected<>correct)::integer AS mistakes,
       array_agg(DISTINCT attempt_id ORDER BY attempt_id) AS "attemptIds"
       FROM agent_read_progress WHERE notebook_id=$1 AND source_id=ANY($2::text[]) AND ($3::text IS NULL OR source_id=$3)
-      GROUP BY artifact_id,title,source_id,page ORDER BY mistakes DESC,artifact_id,source_id,page LIMIT 51`,
+      GROUP BY artifact_id,title,source_id,page ORDER BY mistakes DESC,artifact_id,title,source_id,page LIMIT 51`,
         [id, scope.sourceIds, sourceId ?? null],
       )
     ).rows;

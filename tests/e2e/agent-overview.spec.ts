@@ -4,6 +4,17 @@ test("research is the default and activity stays in Dashboard without inference"
   page,
 }) => {
   let inferenceCalls = 0;
+  let activityDeleted = false;
+  let deletionCalls = 0;
+  await page.route("**/api/agent/workspace/traces/clear", async (route) => {
+    expect(route.request().postDataJSON()).toEqual({
+      notebookId: "welcome",
+      confirm: true,
+    });
+    deletionCalls++;
+    activityDeleted = true;
+    await route.fulfill({ json: { ok: true, deleted: 2 } });
+  });
   await page.route("**/chat/completions", async (route) => {
     inferenceCalls++;
     await route.abort();
@@ -18,30 +29,32 @@ test("research is the default and activity stays in Dashboard without inference"
         generatedAt: now,
         persistence: "local",
         truncated: false,
-        traces: [
-          {
-            traceId: "research-1",
-            name: "Definitions research",
-            status: "completed",
-            createdAt: now,
-            kind: "research",
-            models: [],
-            toolCalls: 0,
-            citationChecksPassed: 0,
-            citationChecksFailed: 0,
-          },
-          {
-            traceId: "task-1",
-            name: "Morning revision",
-            status: "queued",
-            createdAt: now,
-            kind: "task",
-            models: [],
-            toolCalls: 0,
-            citationChecksPassed: 0,
-            citationChecksFailed: 0,
-          },
-        ],
+        traces: activityDeleted
+          ? []
+          : [
+              {
+                traceId: "research-1",
+                name: "Definitions research",
+                status: "completed",
+                createdAt: now,
+                kind: "research",
+                models: [],
+                toolCalls: 0,
+                citationChecksPassed: 0,
+                citationChecksFailed: 0,
+              },
+              {
+                traceId: "task-1",
+                name: "Morning revision",
+                status: "queued",
+                createdAt: now,
+                kind: "task",
+                models: [],
+                toolCalls: 0,
+                citationChecksPassed: 0,
+                citationChecksFailed: 0,
+              },
+            ],
       },
     });
   });
@@ -101,5 +114,27 @@ test("research is the default and activity stays in Dashboard without inference"
       exact: true,
     }),
   ).toHaveCount(0);
+  expect(inferenceCalls).toBe(0);
+  await dashboard.getByText("Activity retention", { exact: true }).click();
+  await dashboard
+    .getByRole("button", { name: "Delete activity…", exact: true })
+    .click();
+  await dashboard.getByRole("button", { name: "Cancel", exact: true }).click();
+  expect(deletionCalls).toBe(0);
+  await dashboard
+    .getByRole("button", { name: "Delete activity…", exact: true })
+    .click();
+  await dashboard
+    .getByRole("button", { name: "Delete all notebook activity", exact: true })
+    .click();
+  await expect(
+    dashboard
+      .getByRole("status")
+      .filter({ hasText: "Notebook activity deleted." }),
+  ).toHaveText("Notebook activity deleted.");
+  await expect(
+    dashboard.getByRole("button", { name: /^Inspect / }),
+  ).toHaveCount(0);
+  expect(deletionCalls).toBe(1);
   expect(inferenceCalls).toBe(0);
 });

@@ -208,3 +208,34 @@ test("a provider change during verification cannot mark the new provider connect
   assert.equal(f.requests.length, 1);
   assert.equal(f.requests[0].headers.get("authorization"), "Bearer tavily-key");
 });
+
+test("extraction accepts equivalent URL syntax and rejects unverifiable redirects", async () => {
+  let returned = "https://EXAMPLE.com:443/a/../research#section";
+  const web = new WebResearch(
+    undefined,
+    async () =>
+      Response.json({
+        results: [{ url: returned, raw_content: "Verified page text." }],
+      }),
+    async (value) => new URL(value).href,
+  );
+  web.save({ apiKey: "fixture-key" });
+  const candidate = { url: "https://example.com/research", title: "Page" };
+  assert.equal(
+    (await web.read(candidate, AbortSignal.timeout(1000))).url,
+    candidate.url,
+  );
+  for (const destination of [
+    "https://other.example/research",
+    "https://example.com/other",
+    "https://example.com/research?changed=1",
+    "https://user:pass@example.com/research",
+    "http://127.0.0.1/private",
+  ]) {
+    returned = destination;
+    await assert.rejects(
+      web.read(candidate, AbortSignal.timeout(1000)),
+      /could not be extracted/,
+    );
+  }
+});
