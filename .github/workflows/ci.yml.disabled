@@ -1,3 +1,4 @@
+# Paused until the final app release. Rename this file to ci.yml to enable Verify.
 name: Verify
 on:
   push:

@@ -230,3 +230,8 @@ Add separate editable Quick and Deep conversation system prompts in Settings, pe
 - Integrated verification passed lint and 234 unit/API tests. PostgreSQL passed 3/3 again with the locked dependency versions. The initial three-worker browser run passed 45 cases. All 16 cold-load or recorder failures passed in isolated reruns, for 61 distinct fixture cases passing across runs. Seven live cases stayed skipped. The production agent verification recorded five passing journeys, including retention, delivery, and file download.
 - Scoped math loading to the rendered answer so the conversation stays visible during the first renderer import. The final serial run passed all 14 requested cases, including math rendering, reader position, backup round trips, and atomic source removal/Undo.
 - Restored credential-free hosted CI and added a Docker image smoke job. Production-only installation and app/API startup passed locally. Docker Engine was unavailable locally. Registry audit reports zero known vulnerabilities after targeted dependency upgrades.
+
+## Pause GitHub Actions until release
+
+- Owner: /root. The user asked to pause Verify until the final app release, preserve the application fixes, and push the change to main.
+- Preserve the workflow in `.github/workflows/ci.yml.disabled` with a comment explaining how to re-enable it. Update the verification guide to describe the paused workflow.
