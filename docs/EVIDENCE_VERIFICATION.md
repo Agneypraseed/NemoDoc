@@ -11,7 +11,7 @@ Verified locally on Windows, 14 October 2026. This report records engineering ch
 | Browser regression | `npm run test:e2e`: **36 passed**, four explicitly opted-in live tests skipped. Covers desktop/mobile reading, Book mode, current composer, notes, Studio, backups and both workflows. Ordinary tests mock prompt rewriting and isolate workspace endpoints from personal server data. The real-model MML browser workflow passed separately. |
 | TypeScript/build | `npm run check` and `npm run build` passed. Vite reports its existing large-chunk advisory; the build completes. |
 | Live model | The final MML batch passed **37/40 structural checks**, with **34/40** on a stricter instruction audit. These are not factual accuracy. See [actual MML results and representative content failures](MML_EVALUATION_RESULTS.md); the original synthetic 40-case fixture remains a separate suite. |
-| Docker and CI | The repository includes Compose and a Dockerfile. Container startup was outside the scope of this run. A historical GitHub Actions run reached the browser suite and exposed the queue race documented below. The correction passed five delayed-request runs each with JSON and PostgreSQL locally. The GitHub Actions workflow was subsequently removed. |
+| Docker and CI | The repository includes Compose and a Dockerfile. Container startup was outside the scope of this run. A historical GitHub Actions run reached the browser suite and exposed the queue race documented below. The correction passed five delayed-request runs each with JSON and PostgreSQL locally. That workflow was subsequently removed. The current Verify workflow restores credential-free checks and a separate container smoke test, with results reported by its own run. |
 
 ## Recorded walkthrough
 

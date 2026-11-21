@@ -43,33 +43,28 @@ npm run eval:mml
 
 The current MML batch has 24 cases: 16 study runs (eight format/progress combinations repeated twice) and eight adversarial/missing-evidence cases. The separate credential-free evaluation suite has 40 cases: 16 study cases, 16 two-paper research cases, and eight boundary cases. The research paper passages are marked synthetic test fixtures and are not copies of the PLOS PDFs. Each successful run is edited, then approved concurrently eight times; the live MML runner checks one receipt and expected material/review records. No saved SMTP settings are loaded. Fake quiz attempts are explicitly labeled synthetic. Structural passes check completion, requested action kind, reference integrity, SQL/document reads, proposal round trips, approval idempotency and absence of premature actions. **They are not factual accuracy or semantic citation support.** Full model outputs and provider response metadata remain in ignored `output/evaluations/mml-live.json`; inspect claims against the cited excerpts before publishing quality scores.
 
-The live browser acceptance test uses a fresh browser context and actual local PDF upload:
+## Current live browser journeys
+
+Build the frontend and explicitly authorize transmission of chosen source excerpts and model charges. The journeys use isolated JSON storage and the saved Nemotron connection. They retain browser videos, reports and traces under ignored output directories.
 
 ```powershell
-# Select a third dedicated UTF8 test database first.
-$env:NEMODOC_MML_WORKFLOWS_LIVE='1'
-npx playwright test tests/e2e/mml-workflows-live.spec.ts --output output/mml-live-browser-results
-```
-
-It follows MML upload → synthetic notes → explicit snapshot sharing → the NVIDIA study workflow → structured focus/evidence inspection → proposal edit → approval → duplicate-safe Studio import → browser reload. It uses the saved notebook model key without loading SMTP credentials. A successful video is saved to ignored `output/mml-live-walkthrough.webm`. The standard browser suite skips this paid test unless explicitly enabled and uses the distributable synthetic workspace for routine coverage.
-
-To exercise the live multi-paper research workflow, import two related papers you can share with your configured model provider. Approve their snapshots in Agent, select both papers, and run **Synthesize research**.
-
-## Live multi-agent book research
-
-**Research team** can investigate complementary questions within one book; it does not claim that chapters are independent research papers. An optional acceptance journey uploads the real MML PDF, creates a topic-specific team plan, observes concurrent researchers in the UI, verifies that the reviewer runs after them, checks durable per-agent findings and traces, opens a local citation, and reloads the report.
-
-After explicitly authorizing transmission of retrieved book excerpts to the provider saved in `data/settings.json` and the associated model charges:
-
-```powershell
+npm run build
+$env:NEMODOC_MML_BOOK='D:\path\to\mml-book.pdf'
 $env:NEMODOC_MML_RESEARCH_LIVE='1'
-# Optional: $env:NEMODOC_MML_BOOK='D:\path\to\mml-book.pdf'
 npm run verify:agents -- research-team-live.spec.ts
 ```
 
-The journey uses an isolated JSON workspace rather than the personal workspace or database. It leaves real request timings, UI observations, screenshots, video, run and server trace under a unique ignored `output/mml-research-live-*` directory. The browser trace remains in the standard `output/verification/` report. No provider output is fabricated; no original PDF is uploaded to the model provider. It sends only the evidence excerpts needed by the research agents. Ordinary verification skips this live test. Successful execution and valid citations still require a separate factual-support review.
+The team journey imports the PDF, approves extracted text through **Sources & files**, enters a question in **Research**, permits **Automatic team**, verifies completed specialists and citations, saves and downloads the report and verifies its save marker after reload.
 
-### Recorded live research run — 2026-10-22
+For **One agent**, set `NEMODOC_MML_WORKFLOWS_LIVE=1` and run `npm run test:e2e -- mml-workflows-live.spec.ts`. Set `NEMODOC_LIVE_SYNTHETIC=1` alongside either opt-in flag to generate a public two-page PCA fixture. This still calls the paid provider. Each journey requires its own explicit opt-in flag.
+
+The old fixed-plan routing, recovery-directory and multi-database browser modes have been retired with the legacy composer. Mathematical claims and source support require manual review.
+
+## Evaluation summaries
+
+Run `node --import tsx scripts/summarize-mml.ts input.json output.md` to validate one result for every current case and summarize recorded structural checks, calls, latency and manual review. The default destination is ignored `output/evaluations/mml-summary.md`. Provider and backend appear only when recorded. Prior results remain in the dated [evaluation archive](MML_EVALUATION_RESULTS.md).
+
+## Historical live research run — 2026-10-22
 
 The live journey passed with the actual 417-page MML PDF and `nvidia/Nemotron-3_5-Lightning` through the saved Nebius connection. Two researchers worked concurrently, then the critical reviewer produced the synthesis. The researchers used five/four model calls and three source-read actions each; the reviewer used three model calls and two source-read actions. All three completed with findings and citations. The trace recorded overlapping researcher spans, subsequent reviewer execution, and 12 research calls (13 including planning). The browser observed both researchers working, opened the recorded findings and trace, navigated a supporting local PDF page, and recovered the completed report after reload. No browser errors were recorded. Evidence remains local under `output/mml-research-live-zKA7eX/`.
 
@@ -77,6 +72,4 @@ The live run exposed two fixed workflow issues: agents could consume every call 
 
 This is execution and persistence evidence, not an accuracy score. Manual inspection still found overbroad whole-book absence claims and inconsistent model-written page/reference descriptions. The UI's citation buttons use the stored source/page mapping; syntactically valid references do not guarantee that every generated claim or quotation is supported. Review the original passages before relying on the research report. The original PDF, excerpts, model output, credentials, screenshots and recordings are not committed.
 
-Full regression: `npm test`, `npm run check`, `npm run test:postgres`, `npm run test:e2e`, and `npm run build`. Docker startup still requires a machine with Docker; having these scripts does not verify container startup or a hosted CI run.
-
-[Recorded results and known failures](MML_EVALUATION_RESULTS.md) distinguish model completion, instruction adherence, source support and concurrency guarantees. `node --import tsx scripts/summarize-mml.ts` regenerates the redacted report from retained local outputs; it refuses an incomplete final batch. Raw book text and provider traces remain ignored.
+Run `npm run verify`, `npm run test:postgres` with a disposable database, and `npm run test:e2e` for current engineering checks. Hosted CI and container startup have their own workflow jobs.

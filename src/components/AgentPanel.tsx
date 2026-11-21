@@ -26,7 +26,6 @@ import { AgentTaskComposer } from "./AgentTaskComposer";
 import { AgentActivityFeed } from "./AgentActivityFeed";
 import { ChevronDown } from "lucide-react";
 import type { WorkflowRun } from "../workspace-types";
-import type { SearchNote } from "../lib/search-notes";
 import type {
   AgentState,
   AgentMemory,
@@ -53,7 +52,6 @@ const at = (n: number) =>
 export function AgentPanel({
   notebookId,
   notebookTitle,
-  workspaceNotes,
   sources,
   notes,
   onCitation,
@@ -64,7 +62,6 @@ export function AgentPanel({
 }: {
   notebookId: string;
   notebookTitle: string;
-  workspaceNotes: SearchNote[];
   sources: Source[];
   notes: string;
   onCitation: (c: Citation) => void;
@@ -401,18 +398,12 @@ export function AgentPanel({
         <div className="agent-assistant-workspace">
           <EvidenceWorkflows
             key={view}
-            initialWorkflow="research_team"
             notebookId={notebookId}
-            title={notebookTitle}
-            sources={sources}
-            notes={workspaceNotes}
             onCitation={onCitation}
             onSave={onSave}
             onSaveResearch={onSaveResearch}
             savedResearchRuns={savedResearchRuns}
-            onConnections={() => setView("connections")}
             inspectionTraceId={inspectionTraceId}
-            historyOnly
             onReuseRequest={(prompt) => {
               setReuseRequest({ prompt });
               setInspectionTraceId("");

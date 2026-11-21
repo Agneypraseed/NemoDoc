@@ -22,7 +22,7 @@ import {
 } from "lucide-react";
 import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
-import { apiJSON } from "../lib/api";
+import { apiJSON, apiSourceJSON } from "../lib/api";
 import { download } from "../lib/storage";
 import type { Citation, Source, StudyArtifact } from "../types";
 import type { QuizAttempt, WorkspaceState } from "../workspace-types";
@@ -99,7 +99,7 @@ export function StudyStudio({
     setBusy(kind);
     setError("");
     try {
-      const value = await apiJSON<
+      const value = await apiSourceJSON<
         Omit<StudyArtifact, "id" | "notebookId" | "createdAt">
       >(
         "/api/study",

@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { LoaderCircle, Search } from "lucide-react";
-import { apiJSON } from "../lib/api";
+import { apiJSON, apiSourceJSON } from "../lib/api";
 import { Modal } from "./Modal";
 import type { Citation, Source } from "../types";
 import type { SearchNote } from "../lib/search-notes";
@@ -46,7 +46,7 @@ export function NotebookSearch({
         );
       else
         setResult(
-          await apiJSON(
+          await apiSourceJSON(
             "/api/search",
             {
               question: query,

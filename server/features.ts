@@ -9,17 +9,24 @@ import {
   DEFAULT_CONVERSATION_PROMPTS,
   MAX_CONVERSATION_PROMPT_LENGTH,
 } from "../src/conversation-prompt-types.ts";
+import {
+  MAX_PAGE_TEXT_LENGTH,
+  MAX_REQUEST_SOURCES,
+  MAX_SOURCE_ID_LENGTH,
+  MAX_SOURCE_NAME_LENGTH,
+  MAX_SOURCE_PAGES,
+} from "../src/request-limits.ts";
 
 export const sourcesSchema = z
   .array(
     z.object({
-      id: z.string().max(100),
-      name: z.string().max(250),
-      pages: z.array(z.string().max(100000)).max(500),
+      id: z.string().max(MAX_SOURCE_ID_LENGTH),
+      name: z.string().max(MAX_SOURCE_NAME_LENGTH),
+      pages: z.array(z.string().max(MAX_PAGE_TEXT_LENGTH)).max(MAX_SOURCE_PAGES),
     }),
   )
   .min(1)
-  .max(30);
+  .max(MAX_REQUEST_SOURCES);
 const vision = z.object({
   image: z
     .string()

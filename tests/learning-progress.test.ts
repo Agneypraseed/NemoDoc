@@ -1,5 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import JSZip from "jszip";
 import { learningProgress } from "../src/lib/learning-progress.ts";
 import {
   localQuizAttemptSchema,
@@ -128,15 +129,34 @@ test("quiz history restores notebook, artifact and page links and accepts older 
   );
   assert.equal(legacy.notebooks[0].quizAttempts, undefined);
   await assert.rejects(
-    readBackup(
+    createBackup({
+      notebooks: [
+        { ...notebook, quizAttempts: [{ ...attempt, notebookId: "other" }] },
+      ],
+      sources: [source],
+      artifacts: [],
+      annotations: [],
+    }),
+    /another notebook/,
+  );
+  const zip = await JSZip.loadAsync(
+    await (
       await createBackup({
-        notebooks: [
-          { ...notebook, quizAttempts: [{ ...attempt, notebookId: "other" }] },
-        ],
+        notebooks: [notebook],
         sources: [source],
-        artifacts: [],
+        artifacts: [artifact],
         annotations: [],
-      }),
+      })
+    ).arrayBuffer(),
+  );
+  const raw = JSON.parse(await zip.file("notebook.json")!.async("string"));
+  raw.notebooks[0].quizAttempts[0].notebookId = "other";
+  zip.file("notebook.json", JSON.stringify(raw));
+  await assert.rejects(
+    readBackup(
+      new Blob([
+        new Uint8Array(await zip.generateAsync({ type: "uint8array" })),
+      ]),
     ),
     /another notebook/,
   );

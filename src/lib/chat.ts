@@ -1,7 +1,8 @@
 import type { Citation } from "../types";
+import { sourceRequestBody, type SourceRequest } from "./request-body";
 
 export async function streamChat(
-  body: unknown,
+  body: SourceRequest,
   signal: AbortSignal,
   onDelta: (text: string) => void,
   onSources: (citations: Citation[]) => void,
@@ -10,7 +11,7 @@ export async function streamChat(
   const response = await fetch("/api/chat", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify(body),
+    body: sourceRequestBody(body),
     signal,
   });
   if (!response.ok) {

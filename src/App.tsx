@@ -1,9 +1,7 @@
-import { preserveSourceNotes, restoreSourceNotes } from "./lib/source-notes";
 import { availableCitations } from "./lib/source-citations";
 import { AnswerEditor } from "./components/AnswerEditor";
 import { Brand } from "./components/Brand";
 import { NotebookLoading } from "./components/NotebookLoading";
-import { NotebookGraph } from "./components/NotebookGraph";
 import { ConversationComposer } from "./components/ConversationComposer";
 import { SupportingPages } from "./components/SupportingPages";
 import {
@@ -11,7 +9,15 @@ import {
   pageOnlyRequest,
   wantsPages,
 } from "./lib/supporting-pages";
-import { useCallback, useEffect, useRef, useState } from "react";
+import {
+  lazy,
+  Suspense,
+  useCallback,
+  useEffect,
+  useRef,
+  useState,
+  type ComponentProps,
+} from "react";
 import {
   ArrowRight,
   BookOpen,
@@ -37,14 +43,8 @@ import {
   PanelLeftClose,
   PanelLeftOpen,
 } from "lucide-react";
-import ReactMarkdown from "react-markdown";
-import remarkMath from "remark-math";
-import rehypeKatex from "rehype-katex";
-import "katex/dist/katex.min.css";
-import remarkGfm from "remark-gfm";
 import { Reader } from "./components/Reader";
 import { Modal } from "./components/Modal";
-import { createDemo } from "./lib/demo";
 import { importDocument } from "./lib/documents";
 import { download, storage } from "./lib/storage";
 import { streamChat } from "./lib/chat";
@@ -57,7 +57,6 @@ import {
 } from "./lib/save-answer";
 import { saveResearchToNotes } from "./lib/research-report";
 import type { WorkflowRun } from "./workspace-types";
-import { createBackup, readBackup } from "./lib/backup";
 import { apiJSON } from "./lib/api";
 import { ConnectionSettings } from "./components/ConnectionSettings";
 import { ConversationPromptSettings } from "./components/ConversationPromptSettings";
@@ -77,8 +76,6 @@ import type { ConversationPrompts } from "./conversation-prompt-types";
 import { NotebookSearch } from "./components/NotebookSearch";
 import { searchableNotes } from "./lib/search-notes";
 import { passageAction, passageTitle } from "./lib/passage-label";
-import { StudyStudio } from "./components/StudyStudio";
-import { AgentPanel } from "./components/AgentPanel";
 import type {
   AIStatus,
   Annotation,
@@ -90,6 +87,31 @@ import type {
   PassageNote,
   Rect,
 } from "./types";
+
+const AgentPanel = lazy(() =>
+  import("./components/AgentPanel").then(({ AgentPanel }) => ({
+    default: AgentPanel,
+  })),
+);
+const MathRenderer = lazy(() => import("./components/MathMarkdown"));
+const NotebookGraph = lazy(() =>
+  import("./components/NotebookGraph").then(({ NotebookGraph }) => ({
+    default: NotebookGraph,
+  })),
+);
+const StudyStudio = lazy(() =>
+  import("./components/StudyStudio").then(({ StudyStudio }) => ({
+    default: StudyStudio,
+  })),
+);
+
+function MathMarkdown(props: ComponentProps<typeof MathRenderer>) {
+  return (
+    <Suspense fallback={<p role="status">Rendering answer…</p>}>
+      <MathRenderer {...props} />
+    </Suspense>
+  );
+}
 
 type VoiceRecognitionAlternative = { transcript: string };
 type VoiceRecognitionResult = ArrayLike<VoiceRecognitionAlternative>;
@@ -189,11 +211,7 @@ function SavedAnswerCard({
         <div className="saved-answer-response message assistant">
           <span className="saved-answer-label">Answer</span>
           <AnswerEditor message={answer} onSave={onEdit} savedNotes={notesText}>
-            <ReactMarkdown
-              remarkPlugins={[remarkGfm, remarkMath]}
-              rehypePlugins={[
-                [rehypeKatex, { trust: false, maxExpand: 1000, maxSize: 20 }],
-              ]}
+            <MathMarkdown
               components={{
                 a: ({ href, children }) => {
                   const citation = href?.startsWith("#citation-")
@@ -219,7 +237,7 @@ function SavedAnswerCard({
               }}
             >
               {citationMarkdown(answer.content, citations)}
-            </ReactMarkdown>
+            </MathMarkdown>
           </AnswerEditor>
           {!!citations.length && (
             <div className="citation-list">
@@ -269,8 +287,6 @@ export default function App() {
   const [notebooks, setNotebooks] = useState<Notebook[]>([]),
     [sources, setSources] = useState<Source[]>([]),
     [annotations, setAnnotations] = useState<Annotation[]>([]);
-  const latestNotebookData = useRef({ notebooks, annotations });
-  latestNotebookData.current = { notebooks, annotations };
   const [activeId, setActiveId] = useState(""),
     [sourceId, setSourceId] = useState(""),
     [page, setPage] = useState(1);
@@ -285,6 +301,8 @@ export default function App() {
   }>();
   const [compareId, setCompareId] = useState(""),
     [comparePage, setComparePage] = useState(1);
+  const activeNavigation = useRef({ activeId, sourceId });
+  activeNavigation.current = { activeId, sourceId };
   const [retrievalInfo, setRetrievalInfo] = useState("");
   const [ocrBusy, setOcrBusy] = useState(false),
     [ocrError, setOcrError] = useState("");
@@ -506,6 +524,7 @@ export default function App() {
         await storage.notebook(sample);
       }
       if (!saved.notebooks.length) {
+        const { createDemo } = await import("./lib/demo");
         const demo = await createDemo();
         await storage.restore({
           notebooks: [demo.notebook],
@@ -759,7 +778,9 @@ export default function App() {
             .filter(Boolean)
             .join("\n\n");
           const updated = { ...s, pages, ocr: { ...s.ocr, [number]: result } };
-          void storage.source(updated).catch(reportStorageError);
+          void storage
+            .updateSource(s.id, { pages, ocr: updated.ocr })
+            .catch(reportStorageError);
           return updated;
         }),
       );
@@ -816,9 +837,16 @@ export default function App() {
     setAnnotations(next);
     setHistoryVersion((v) => v + 1);
   };
-  const updateSource = (value: Source) => {
-    setSources((list) => list.map((s) => (s.id === value.id ? value : s)));
-    void storage.source(value).catch(reportStorageError);
+  const updateSource = (
+    id: string,
+    patch: Partial<Pick<Source, "readingState" | "bookmarks" | "pageAspects">>,
+  ) => {
+    setSources((list) =>
+      list.map((source) =>
+        source.id === id ? { ...source, ...patch } : source,
+      ),
+    );
+    void storage.updateSource(id, patch).catch(reportStorageError);
   };
   const addAnnotation = (value: Annotation) => {
     changeAnnotations([...annotations, value]);
@@ -923,68 +951,79 @@ export default function App() {
     if (removingSources.current.has(value.id)) return;
     removingSources.current.add(value.id);
     abort.current?.abort();
-    let savedAnnotations: Annotation[] = [];
-    let savedPassageNotes: PassageNote[] = [];
-    let preservedBlock = "";
+    let revoked = false;
     try {
       await apiJSON("/api/agent/sources/revoke", {
         id: value.id,
         notebookId: value.notebookId,
       });
-      const current = latestNotebookData.current.notebooks.find(
-        (n) => n.id === value.notebookId,
-      );
-      if (!current) return;
-      savedAnnotations = latestNotebookData.current.annotations.filter(
-        (a) => a.sourceId === value.id,
-      );
-      const preserved = preserveSourceNotes(current, value, savedAnnotations);
-      savedPassageNotes = preserved.passages;
-      preservedBlock = preserved.block;
-      await storage.removeSource(value.id, preserved.notebook);
-      abort.current?.abort();
+      revoked = true;
+      const removed = await storage.removeSource(value.id);
+      if (!removed) return;
+      if (activeNavigation.current.activeId === value.notebookId)
+        abort.current?.abort();
       setSources((list) => list.filter((s) => s.id !== value.id));
       setAnnotations((list) => list.filter((a) => a.sourceId !== value.id));
       setNotebooks((list) =>
-        list.map((item) => {
-          if (item.id !== value.notebookId) return item;
-          const preserved = preserveSourceNotes(item, value, savedAnnotations);
-          savedPassageNotes = preserved.passages;
-          preservedBlock = preserved.block;
-          const updated = preserved.notebook;
-          void storage.notebook(updated).catch(reportStorageError);
-          return updated;
-        }),
+        list.map((item) =>
+          item.id === value.notebookId
+            ? {
+                ...item,
+                notes: removed.notebook.notes,
+                notesUpdatedAt: removed.notebook.notesUpdatedAt,
+                passageNotes: removed.notebook.passageNotes,
+              }
+            : item,
+        ),
       );
       undoStack.current = [];
       redoStack.current = [];
       setHistoryVersion((v) => v + 1);
-      if (compareId === value.id) setCompareId("");
-      if (sourceId === value.id)
+      setCompareId((id) => (id === value.id ? "" : id));
+      if (
+        activeNavigation.current.activeId === value.notebookId &&
+        activeNavigation.current.sourceId === value.id
+      )
         openSource(notebookSources.find((s) => s.id !== value.id)?.id ?? "");
+      let restoring = false;
       notify("Source removed; notes preserved; agent access revoked", () => {
+        if (restoring) return;
+        restoring = true;
         void (async () => {
-          await storage.source(value);
-          for (const a of savedAnnotations) await storage.annotation(a);
-          setSources((list) => [...list, value]);
-          setAnnotations((list) => [...list, ...savedAnnotations]);
+          const restored = await storage.restoreSource(removed);
+          setSources((list) => [
+            ...list.filter((source) => source.id !== value.id),
+            removed.source,
+          ]);
+          setAnnotations((list) => [
+            ...list.filter((annotation) => annotation.sourceId !== value.id),
+            ...removed.annotations,
+          ]);
           setNotebooks((list) =>
-            list.map((item) => {
-              if (item.id !== value.notebookId) return item;
-              const updated = restoreSourceNotes(
-                item,
-                savedPassageNotes,
-                preservedBlock,
-              );
-              void storage.notebook(updated).catch(reportStorageError);
-              return updated;
-            }),
+            list.map((item) =>
+              item.id === value.notebookId
+                ? {
+                    ...item,
+                    notes: restored.notes,
+                    notesUpdatedAt: restored.notesUpdatedAt,
+                    passageNotes: restored.passageNotes,
+                  }
+                : item,
+            ),
           );
-        })().catch(reportStorageError);
-        setToast(undefined);
+          notify("Source restored. Share it again in Agent to renew access.");
+        })()
+          .catch(reportStorageError)
+          .finally(() => {
+            restoring = false;
+          });
       });
-    } catch {
-      reportStorageError();
+    } catch (error) {
+      setSaveError(
+        revoked
+          ? "Agent access was revoked, but browser storage could not remove the source. It remains in this notebook. Try removing it again."
+          : `The source remains in this notebook because agent access could not be revoked. ${error instanceof Error ? error.message : "Try again."}`,
+      );
     } finally {
       removingSources.current.delete(value.id);
     }
@@ -1003,6 +1042,7 @@ export default function App() {
   const backupNotebook = async () => {
     if (!notebook) return;
     try {
+      const { createBackup } = await import("./lib/backup");
       const blob = await createBackup({
         notebooks: [notebook],
         sources: notebookSources,
@@ -1014,12 +1054,17 @@ export default function App() {
         `${notebook.title.replace(/[^\p{L}\p{N} -]/gu, "") || "Notebook"} - backup.zip`,
       );
       notify("Complete notebook backup downloaded");
-    } catch {
-      notify("Unable to create this backup. Try again.");
+    } catch (error) {
+      notify(
+        error instanceof Error
+          ? error.message
+          : "Unable to create this backup. Try again.",
+      );
     }
   };
   const restoreNotebook = async (file: File) => {
     try {
+      const { readBackup } = await import("./lib/backup");
       const restored = await readBackup(file);
       await storage.restore(restored);
       setNotebooks((list) => [...list, ...restored.notebooks]);
@@ -1528,11 +1573,7 @@ export default function App() {
           if (n.id !== target) return n;
           const updated = {
             ...n,
-            messages: updateStreamedAnswer(
-              n.messages,
-              answer,
-              discardAnswer,
-            ),
+            messages: updateStreamedAnswer(n.messages, answer, discardAnswer),
           };
           if (persist) void storage.notebook(updated).catch(reportStorageError);
           return updated;
@@ -1717,8 +1758,7 @@ export default function App() {
       setStreamingMessageId("");
     }
   };
-  if (!ready)
-    return <NotebookLoading />;
+  if (!ready) return <NotebookLoading />;
   return (
     <div
       className={`app ${sidebarOpen ? "sidebar-open" : ""} ${panelOpen ? "" : "panel-hidden"}`}
@@ -2285,9 +2325,6 @@ export default function App() {
                 key={activeId}
                 notebookId={activeId}
                 notebookTitle={notebook?.title || "Notebook"}
-                workspaceNotes={
-                  notebook ? searchableNotes(notebook, notebookAnnotations) : []
-                }
                 sources={notebookSources}
                 notes={
                   notebook &&
@@ -2429,18 +2466,7 @@ export default function App() {
                                 message={m}
                                 onSave={(text) => editAnswer(m.id, text)}
                               >
-                                <ReactMarkdown
-                                  remarkPlugins={[remarkGfm, remarkMath]}
-                                  rehypePlugins={[
-                                    [
-                                      rehypeKatex,
-                                      {
-                                        trust: false,
-                                        maxExpand: 1000,
-                                        maxSize: 20,
-                                      },
-                                    ],
-                                  ]}
+                                <MathMarkdown
                                   components={{
                                     a: ({ href, children }) => {
                                       if (href?.startsWith("#citation-")) {
@@ -2479,7 +2505,7 @@ export default function App() {
                                     m.content,
                                     currentCitations,
                                   )}
-                                </ReactMarkdown>
+                                </MathMarkdown>
                               </AnswerEditor>
                             ) : m.error ? (
                               <div className="form-error" role="alert">

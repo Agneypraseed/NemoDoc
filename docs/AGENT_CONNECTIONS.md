@@ -13,19 +13,15 @@ To use the NVIDIA Nemotron model you already use in notebook chat, keep **Use no
 
 Existing notebook Chat and Studio generation keep their Nemotron policy. Switching an agent connection does not change them. Agent study materials can still be saved to Studio.
 
-## Research models and automatic task routing
+## Historical planned research models
 
-Under **Agent → Connections → Research models & task routing**, add named OpenAI-compatible model profiles with their endpoint, exact model ID and credential. Declare their capabilities (planning, research, mathematics, review), strengths and cost tier. Save each profile and **Test model**: the test makes two inference requests to verify both a tool call and consumption of its result. Only tested profiles can be assigned. These hints describe your preferences; NemoDoc does not benchmark models or retrieve current prices.
+Research model profiles and routing settings serve the retained fixed-plan workflow API. Existing runs preserve their selected models, assignments and findings. The current **Research → Automatic team** uses the notebook or separate agent connection configured above. Its lead creates assignments during execution.
 
-Select a **Planner model** and **Routing priority** (balanced, cost or quality), then save preferences. Generating a research plan asks that planner to match each assignment to the available tested models and explain its choices. Review or override each **Assigned model** before starting. One model can still handle the whole team using the current notebook/custom connection; additional installations are unnecessary. Custom profiles can use different providers or models on the same provider. Notebook Chat and Studio retain their existing policy.
-
-Runs snapshot their planner, assignments, selected profiles, configured model IDs and selection reasons. Agent cards show those choices, provider-reported model IDs when returned, progress, findings and usage. Changing evidence, requests or routing configuration invalidates a draft. Editing/removing a selected connection prevents queued work or subsequent requests from using a changed route; errors never silently switch models.
-
-Profile credentials remain in the local server settings beside the workspace file (`*.model-profiles.json`), with masked API/UI responses and trace redaction. Back up this settings file securely alongside other connection settings; it is separate from PostgreSQL workspace records and browser ZIP backups. Changing provider origin clears the old key unless explicitly replaced. Each configured provider receives the task context and retrieved evidence needed for its assignment.
+Profiles and their credentials remain in the local server settings beside the workspace file (`*.model-profiles.json`). Securely back up these settings separately from browser ZIP backups. Integrations creating fixed plans must select tested profiles and retain their configuration revisions.
 
 ## Approve notebook notes
 
-In **Agent → Sources**, select **Notebook notes, saved answers and annotations**, check the extracted-text consent and save permissions. You can approve notes alone or combine them with documents. Each task selects a subset of approved sources.
+In **Agent → Research → Sources & files → Choose notebook sources**, select **Notebook notes, saved answers and annotations**, check the extracted-text consent and save permissions. You can approve notes alone or combine them with documents. Each task selects a subset of approved sources.
 
 The snapshot uses the same Markdown export as notebook notes, including saved answers, passage notes and annotations. Note citations identify a snapshot section and show the exact retrieved excerpt. They do not claim to be PDF page citations. Saved Studio materials retain their note excerpts, including after ZIP backup/restore.
 
@@ -52,7 +48,7 @@ Choose **Preview WhatsApp** on a completed result to inspect the answer, recipie
 For “Every weekday at 8:00, read my selected study notes, create a short revision summary, and email it to me”:
 
 1. Select the current notebook’s NVIDIA connection and configure your existing sender mailbox's SMTP connection and recipient.
-2. Approve the selected notebook notes in **Sources**.
+2. Approve selected notebook notes through **Sources & files → Choose notebook sources**.
 3. Create a task with the prompt “Read my selected study notes and write a short revision summary with three useful points and one recall question.” Choose a relevant skill and the approved notes.
 4. Set **Repeat → Weekdays (Monday–Friday)**, **08:00**, **Europe/Berlin**, and select the email recipient shown in the form.
 5. Choose **Schedule task**. The next weekday due time appears in the task card. **Run now** creates an immediate example using the same model, notes and approved email recipient, while preserving the weekday schedule.

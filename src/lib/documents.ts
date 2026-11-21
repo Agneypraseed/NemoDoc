@@ -1,6 +1,7 @@
 import * as pdfjs from "pdfjs-dist";
 import worker from "pdfjs-dist/build/pdf.worker.min.mjs?url";
 import JSZip from "jszip";
+import { readZipEntry } from "./zip-entry";
 import type { Slide, SlideElement, Source } from "../types";
 
 pdfjs.GlobalWorkerOptions.workerSrc = worker;
@@ -22,15 +23,25 @@ async function parsePptx(
   blob: Blob,
 ): Promise<{ slides: Slide[]; pages: string[] }> {
   const zip = await JSZip.loadAsync(await blob.arrayBuffer());
-  const presentation = xml(
-    (await zip.file("ppt/presentation.xml")?.async("string")) ?? "",
-  );
+  let remaining = 150 * 1024 * 1024;
+  const read = async (name: string, limit = 5_000_000) => {
+    const entry = zip.file(name);
+    if (!entry) return new Uint8Array();
+    const bytes = await readZipEntry(
+      entry,
+      Math.min(limit, remaining),
+      "This PowerPoint expands beyond the import limits. Export it to PDF first.",
+    );
+    remaining -= bytes.byteLength;
+    return bytes;
+  };
+  const readXml = async (name: string) =>
+    xml(new TextDecoder().decode(await read(name)));
+  const presentation = await readXml("ppt/presentation.xml");
   const size = first(presentation, "sldSz");
   const width = Number(size?.getAttribute("cx")) || 12192000;
   const height = Number(size?.getAttribute("cy")) || 6858000;
-  const rels = xml(
-    (await zip.file("ppt/_rels/presentation.xml.rels")?.async("string")) ?? "",
-  );
+  const rels = await readXml("ppt/_rels/presentation.xml.rels");
   const relationMap = new Map(
     all(rels, "Relationship").map((r) => [
       r.getAttribute("Id"),
@@ -54,17 +65,9 @@ async function parsePptx(
       throw new Error(
         "This PowerPoint file is missing slide data. Try exporting it to PDF.",
       );
-    const raw = await entry.async("string");
-    if (raw.length > 5000000)
-      throw new Error(
-        "This slide is too complex. Export the deck to PDF first.",
-      );
-    const slideXml = xml(raw);
+    const slideXml = await readXml(name);
     const filename = name.split("/").pop();
-    const slideRels = xml(
-      (await zip.file(`ppt/slides/_rels/${filename}.rels`)?.async("string")) ??
-        "",
-    );
+    const slideRels = await readXml(`ppt/slides/_rels/${filename}.rels`);
     const elements: SlideElement[] = [];
     for (const shape of [...all(slideXml, "sp"), ...all(slideXml, "pic")]) {
       const transform = first(shape, "xfrm");
@@ -121,16 +124,11 @@ async function parsePptx(
               : "ppt/slides/" + target;
           const image = zip.file(imagePath);
           if (image) {
-            const base64 = await image.async("base64");
-            const padding = base64.endsWith("==")
-              ? 2
-              : base64.endsWith("=")
-                ? 1
-                : 0;
-            if ((base64.length * 3) / 4 - padding > 10000000)
-              throw new Error(
-                "An embedded slide image exceeds 10 MB. Export the deck to PDF first.",
-              );
+            const bytes = await read(imagePath, 10_000_000);
+            // Encoding the bounded bytes does not inflate the ZIP entry again.
+            const encoded = new JSZip();
+            encoded.file("image", bytes);
+            const base64 = await encoded.file("image")!.async("base64");
             const extension = target.split(".").pop()?.toLowerCase();
             elements.push({
               kind: "image",

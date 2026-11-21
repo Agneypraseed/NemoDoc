@@ -319,18 +319,6 @@
     grid-template-columns: minmax(0, 1fr) minmax(540px, 1.6fr);
   }
 }
-.agent-role-editor h4 {
-  display: flex;
-  gap: 6px;
-  align-items: center;
-}
-.agent-role-editor .agent-markdown-input {
-  font-family: ui-monospace, SFMono-Regular, Consolas, monospace;
-  font-size: 12px;
-  line-height: 1.7;
-  min-height: 220px;
-  tab-size: 2;
-}
 .agent-configuration > .field-label {
   margin: 18px 0;
 }
@@ -397,13 +385,6 @@
 .agent-editing-identity span {
   font-size: 11px;
   color: var(--muted);
-}
-.agent-role-editor .agent-role-template {
-  display: block;
-  padding: 0;
-  margin: 14px 0;
-  border: 1px solid var(--line);
-  border-radius: 8px;
 }
 .agent-role-template > :not(summary) {
   margin: 0 12px 12px;

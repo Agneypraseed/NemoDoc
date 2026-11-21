@@ -47,4 +47,4 @@ The rules require an actual Nebius runtime call or eligible Nebius AI Cloud exec
 
 For research teams, edit each agent’s **Instructions** in the reviewed team plan before starting the task. The instructions are saved with that run. Choose and test model profiles in **Agent → Connections**.
 
-The research page opens directly; **Task type** selects research teams, revision plans or synthesis without replacing your request. Ordinary notebook chat sends your question as written. Quick and Deep control answer detail.
+The Research form opens directly. **Automatic team** permits specialist delegation and **One agent** keeps a single conversation. Historical proposals remain available through Dashboard. Ordinary notebook chat sends your question as written. Quick and Deep control answer detail.

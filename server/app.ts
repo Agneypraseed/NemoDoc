@@ -11,7 +11,7 @@ import {
 } from "./settings.ts";
 import { chatOptions, providerKind } from "./providers.ts";
 import { SemanticRetriever } from "./semantic.ts";
-import { registerFeatures } from "./features.ts";
+import { registerFeatures, sourcesSchema } from "./features.ts";
 import { registerAgent } from "./agent.ts";
 import { registerWorkspace } from "./workspace/routes.ts";
 import type { SmtpTransportFactory } from "./smtp.ts";
@@ -24,6 +24,7 @@ import { registerAgentMonitor } from "./agent-monitor.ts";
 import { TraceStore } from "./trace-store.ts";
 import { WebResearch } from "./workspace/web-research.ts";
 import { ResearchModels } from "./workspace/model-routing.ts";
+import { MAX_JSON_REQUEST_BYTES } from "../src/request-limits.ts";
 
 export interface Config {
   apiKey: string;
@@ -50,16 +51,7 @@ const schema = z.object({
     )
     .max(12)
     .default([]),
-  sources: z
-    .array(
-      z.object({
-        id: z.string().max(100),
-        name: z.string().max(250),
-        pages: z.array(z.string().max(100000)).max(500),
-      }),
-    )
-    .min(1)
-    .max(30),
+  sources: sourcesSchema,
 });
 const promptRewriteSchema = z.object({
   question: z.string().trim().min(1).max(8000),
@@ -130,7 +122,7 @@ export function createApp(
     }
     next();
   });
-  app.use(express.json({ limit: "12mb" }));
+  app.use(express.json({ limit: MAX_JSON_REQUEST_BYTES }));
   const agent = registerAgent(
     app,
     store,

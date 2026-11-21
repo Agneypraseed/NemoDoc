@@ -19,16 +19,14 @@
 .dashboard-heading {
   margin: 10px 0 2px;
 }
-.dashboard-heading h2,
-.research-heading h2 {
+.dashboard-heading h2 {
   margin: 0;
   font:
     400 clamp(24px, 2.6vw, 34px)/1.2 Georgia,
     serif;
   letter-spacing: -0.025em;
 }
-.dashboard-heading p,
-.research-heading p {
+.dashboard-heading p {
   color: var(--muted);
   line-height: 1.6;
   margin: 5px 0 0;

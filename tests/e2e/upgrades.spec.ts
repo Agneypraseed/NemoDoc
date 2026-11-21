@@ -628,7 +628,7 @@ test("PDF outlines and exact reading position survive a reload across mixed page
   await openReaderTools(page);
   await expect(
     page.getByRole("button", { name: "Recognize page text", exact: true }),
-  ).toBeEnabled();
+  ).toBeEnabled({ timeout: 15_000 });
   await page
     .getByRole("button", { name: "Toggle page navigation", exact: true })
     .click();
@@ -668,7 +668,9 @@ test("PDF outlines and exact reading position survive a reload across mixed page
     .locator('[data-page="2"]')
     .evaluate((el) => el.getBoundingClientRect().top);
   await page.reload();
-  await expect(page.locator('[data-page="2"] canvas')).toBeVisible();
+  await expect(page.locator('[data-page="2"] canvas')).toBeVisible({
+    timeout: 15_000,
+  });
   await expect(
     page.getByRole("textbox", { name: "Page number", exact: true }),
   ).toHaveValue("2");

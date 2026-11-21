@@ -1,4 +1,5 @@
 import {
+  Suspense,
   useEffect,
   useLayoutEffect,
   useRef,
@@ -295,7 +296,9 @@ export function AssistantPanel({
           <X size={17} />
         </button>
       </div>
-      {children}
+      <Suspense fallback={<p role="status">Loading {title}…</p>}>
+        {children}
+      </Suspense>
       {resizable && floating && (
         <button
           type="button"

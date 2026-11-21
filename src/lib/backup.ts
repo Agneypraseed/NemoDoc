@@ -1,5 +1,6 @@
 import { localQuizAttemptSchema } from "../study-progress-types";
 import JSZip from "jszip";
+import { readZipEntry } from "./zip-entry";
 import { z } from "zod";
 import type { Annotation, Notebook, Source, StudyArtifact } from "../types";
 
@@ -9,6 +10,12 @@ export interface LibraryBackup {
   annotations: Annotation[];
   artifacts: StudyArtifact[];
 }
+const MAX_ARCHIVE_BYTES = 250 * 1024 * 1024;
+const MAX_SOURCE_BYTES = 50 * 1024 * 1024;
+const MAX_LIBRARY_BYTES = 500 * 1024 * 1024;
+const MAX_MANIFEST_CHARACTERS = 50_000_000;
+// A UTF-16 code unit can require up to three UTF-8 bytes in legacy manifests.
+const MAX_MANIFEST_BYTES = MAX_MANIFEST_CHARACTERS * 3;
 const coordinate = z.number().min(0).max(1);
 const rect = z.object({
   x: coordinate,
@@ -44,7 +51,7 @@ const manifest = z.object({
     .array(
       z.object({
         id: z.string(),
-        title: z.string().max(1000),
+        title: z.string(),
         description: z.string(),
         createdAt: z.number(),
         notes: z.string(),
@@ -197,102 +204,21 @@ const manifest = z.object({
     .default([]),
 });
 
-export async function createBackup(library: LibraryBackup): Promise<Blob> {
-  const zip = new JSZip();
-  const sources = await Promise.all(
-    library.sources.map(async (source, i) => {
-      const { blob, ...meta } = source;
-      const path = `sources/${i}.${source.kind}`;
-      zip.file(path, await blob.arrayBuffer());
-      return { ...meta, path };
-    }),
-  );
-  zip.file(
-    "notebook.json",
-    JSON.stringify({ version: 1, ...library, sources }, null, 2),
-  );
-  return new Blob(
-    [
-      new Uint8Array(
-        await zip.generateAsync({ type: "uint8array", compression: "DEFLATE" }),
-      ),
-    ],
-    { type: "application/zip" },
-  );
-}
-
-export async function readBackup(file: Blob): Promise<LibraryBackup> {
-  if (file.size > 250 * 1024 * 1024)
-    throw new Error("Choose a backup smaller than 250 MB.");
-  const zip = await JSZip.loadAsync(await file.arrayBuffer());
-  const entry = zip.file("notebook.json");
-  if (!entry) throw new Error("This is not a NemoDoc backup.");
-  const raw = await entry.async("string");
-  if (raw.length > 50000000)
-    throw new Error("The backup manifest is too large.");
-  const parsed = manifest.safeParse(JSON.parse(raw));
-  if (!parsed.success)
-    throw new Error("This backup has invalid or unsupported notebook data.");
-  const data = parsed.data;
-  const notebookIds = new Map(
-    data.notebooks.map((n) => [n.id, crypto.randomUUID()]),
-  );
-  const sourceIds = new Map(
-    data.sources.map((s) => [s.id, crypto.randomUUID()]),
-  );
-  const artifactIds = new Map(
-    data.artifacts.map((a) => [a.id, crypto.randomUUID()]),
-  );
-  const messageIds = new Map<string, string>();
-  const remapMessageId = (notebookId: string, messageId: string) => {
-    const key = JSON.stringify([notebookId, messageId]);
-    if (!messageIds.has(key)) messageIds.set(key, crypto.randomUUID());
-    return messageIds.get(key)!;
-  };
+function validateReferences(data: z.infer<typeof manifest>) {
+  const notebooks = new Set(data.notebooks.map((item) => item.id));
+  const sources = new Map(data.sources.map((item) => [item.id, item]));
   if (
-    notebookIds.size !== data.notebooks.length ||
-    sourceIds.size !== data.sources.length
+    notebooks.size !== data.notebooks.length ||
+    sources.size !== data.sources.length
   )
     throw new Error("This backup contains duplicate IDs.");
-  const remapCitation = (
-    c: (typeof data.artifacts)[number]["citations"][number],
-  ) => ({
-    ...c,
-    sourceId:
-      sourceIds.get(c.sourceId) ??
-      (c.sourceId.startsWith("notes:") && notebookIds.has(c.sourceId.slice(6))
-        ? "notes:" + notebookIds.get(c.sourceId.slice(6))
-        : c.sourceId),
-  });
-  let total = 0;
-  const sources: Source[] = [];
-  for (const source of data.sources) {
-    if (!notebookIds.has(source.notebookId))
+  for (const source of data.sources)
+    if (!notebooks.has(source.notebookId))
       throw new Error("A source has no notebook in this backup.");
-    const fileEntry = zip.file(source.path);
-    if (!fileEntry)
-      throw new Error(`The original file for ${source.name} is missing.`);
-    const bytes = await fileEntry.async("uint8array");
-    total += bytes.length;
-    if (bytes.length > 50 * 1024 * 1024 || total > 500 * 1024 * 1024)
-      throw new Error("The expanded backup exceeds the library restore limit.");
-    const { path, ...meta } = source;
-    sources.push({
-      ...meta,
-      id: sourceIds.get(source.id)!,
-      notebookId: notebookIds.get(source.notebookId)!,
-      blob: new Blob([new Uint8Array(bytes)], {
-        type:
-          source.kind === "pdf"
-            ? "application/pdf"
-            : "application/vnd.openxmlformats-officedocument.presentationml.presentation",
-      }),
-    });
-  }
   for (const a of data.annotations)
     if (
-      !sourceIds.has(a.sourceId) ||
-      a.page > data.sources.find((s) => s.id === a.sourceId)!.pages.length
+      !sources.has(a.sourceId) ||
+      a.page > sources.get(a.sourceId)!.pages.length
     )
       throw new Error("An annotation refers to a missing page.");
   for (const notebook of data.notebooks)
@@ -312,7 +238,10 @@ export async function readBackup(file: Blob): Promise<LibraryBackup> {
       )
         throw new Error("Quiz history refers to another notebook.");
     }
-  if (artifactIds.size !== data.artifacts.length)
+  if (
+    new Set(data.artifacts.map((item) => item.id)).size !==
+    data.artifacts.length
+  )
     throw new Error("This backup contains duplicate study IDs.");
   for (const notebook of data.notebooks)
     for (const note of notebook.passageNotes ?? []) {
@@ -325,8 +254,139 @@ export async function readBackup(file: Blob): Promise<LibraryBackup> {
         throw new Error("A passage note refers to a missing page.");
     }
   for (const a of data.artifacts)
-    if (!notebookIds.has(a.notebookId))
+    if (!notebooks.has(a.notebookId))
       throw new Error("A study artifact has no notebook.");
+}
+
+export async function createBackup(library: LibraryBackup): Promise<Blob> {
+  let total = 0;
+  const sources = library.sources.map(({ blob, ...meta }, index) => {
+    total += blob.size;
+    if (blob.size > MAX_SOURCE_BYTES || total > MAX_LIBRARY_BYTES)
+      throw new Error(
+        "The notebook exceeds the 50 MB per source or 500 MB total backup limit.",
+      );
+    return { ...meta, path: `sources/${index}.${meta.kind}` };
+  });
+  const data = manifest.safeParse({ version: 1, ...library, sources });
+  if (!data.success)
+    throw new Error(
+      "This notebook exceeds the supported backup limits or contains invalid data.",
+    );
+  validateReferences(data.data);
+  const text = JSON.stringify(data.data);
+  if (text.length > MAX_MANIFEST_CHARACTERS)
+    throw new Error(
+      "The notebook metadata exceeds the 50 million character backup limit.",
+    );
+  const raw = new TextEncoder().encode(text);
+  const zip = new JSZip();
+  for (const [index, source] of library.sources.entries())
+    zip.file(sources[index].path, await source.blob.arrayBuffer());
+  zip.file("notebook.json", raw);
+  const stream = zip.generateInternalStream({
+    type: "uint8array",
+    compression: "DEFLATE",
+  });
+  const chunks: BlobPart[] = [];
+  let size = 0;
+  await new Promise<void>((resolve, reject) => {
+    let failed = false;
+    stream.on("data", (chunk) => {
+      if (failed) return;
+      size += chunk.byteLength;
+      if (size > MAX_ARCHIVE_BYTES) {
+        failed = true;
+        stream.pause();
+        chunks.length = 0;
+        reject(
+          new Error(
+            "The compressed backup exceeds 250 MB. Back up a smaller notebook.",
+          ),
+        );
+        return;
+      }
+      chunks.push(new Uint8Array(chunk));
+    });
+    stream.on("end", resolve);
+    stream.on("error", reject);
+    stream.resume();
+  });
+  return new Blob(chunks, { type: "application/zip" });
+}
+
+export async function readBackup(file: Blob): Promise<LibraryBackup> {
+  if (file.size > MAX_ARCHIVE_BYTES)
+    throw new Error("Choose a backup smaller than 250 MB.");
+  const zip = await JSZip.loadAsync(await file.arrayBuffer());
+  const entry = zip.file("notebook.json");
+  if (!entry) throw new Error("This is not a NemoDoc backup.");
+  const raw = new TextDecoder().decode(
+    await readZipEntry(
+      entry,
+      MAX_MANIFEST_BYTES,
+      "The backup manifest is too large.",
+    ),
+  );
+  if (raw.length > MAX_MANIFEST_CHARACTERS)
+    throw new Error("The backup manifest is too large.");
+  const parsed = manifest.safeParse(JSON.parse(raw));
+  if (!parsed.success)
+    throw new Error("This backup has invalid or unsupported notebook data.");
+  const data = parsed.data;
+  validateReferences(data);
+  const notebookIds = new Map(
+    data.notebooks.map((n) => [n.id, crypto.randomUUID()]),
+  );
+  const sourceIds = new Map(
+    data.sources.map((s) => [s.id, crypto.randomUUID()]),
+  );
+  const artifactIds = new Map(
+    data.artifacts.map((a) => [a.id, crypto.randomUUID()]),
+  );
+  const messageIds = new Map<string, string>();
+  const remapMessageId = (notebookId: string, messageId: string) => {
+    const key = JSON.stringify([notebookId, messageId]);
+    if (!messageIds.has(key)) messageIds.set(key, crypto.randomUUID());
+    return messageIds.get(key)!;
+  };
+  const remapCitation = (
+    c: (typeof data.artifacts)[number]["citations"][number],
+  ) => ({
+    ...c,
+    sourceId:
+      sourceIds.get(c.sourceId) ??
+      (c.sourceId.startsWith("notes:") && notebookIds.has(c.sourceId.slice(6))
+        ? "notes:" + notebookIds.get(c.sourceId.slice(6))
+        : c.sourceId),
+  });
+  let total = 0;
+  const sources: Source[] = [];
+  for (const source of data.sources) {
+    if (!notebookIds.has(source.notebookId))
+      throw new Error("A source has no notebook in this backup.");
+    const fileEntry = zip.file(source.path);
+    if (!fileEntry)
+      throw new Error(`The original file for ${source.name} is missing.`);
+    const bytes = await readZipEntry(
+      fileEntry,
+      Math.min(MAX_SOURCE_BYTES, MAX_LIBRARY_BYTES - total),
+      "The expanded backup exceeds the library restore limit.",
+    );
+    total += bytes.length;
+    const { path, ...meta } = source;
+    sources.push({
+      ...meta,
+      id: sourceIds.get(source.id)!,
+      notebookId: notebookIds.get(source.notebookId)!,
+      blob: new Blob([new Uint8Array(bytes)], {
+        type:
+          source.kind === "pdf"
+            ? "application/pdf"
+            : "application/vnd.openxmlformats-officedocument.presentationml.presentation",
+      }),
+    });
+  }
   return {
     notebooks: data.notebooks.map((n) => ({
       ...n,

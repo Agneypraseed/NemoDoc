@@ -1,5 +1,11 @@
 import { openDB } from "idb";
 import type { Annotation, Notebook, Source, StudyArtifact } from "../types";
+import { preserveSourceNotes, restoreSourceNotes } from "./source-notes";
+
+type RemovedSource = ReturnType<typeof preserveSourceNotes> & {
+  source: Source;
+  annotations: Annotation[];
+};
 
 let connection: ReturnType<typeof openDB> | undefined;
 function getDatabase() {
@@ -36,6 +42,20 @@ export const storage = {
   async source(value: Source) {
     await (await getDatabase()).put("sources", value);
   },
+  async updateSource(
+    id: string,
+    patch: Partial<
+      Pick<
+        Source,
+        "readingState" | "bookmarks" | "pageAspects" | "pages" | "ocr"
+      >
+    >,
+  ) {
+    const tx = (await getDatabase()).transaction("sources", "readwrite");
+    const current = (await tx.store.get(id)) as Source | undefined;
+    if (current) await tx.store.put({ ...current, ...patch });
+    await tx.done;
+  },
   async artifact(value: StudyArtifact) {
     await (await getDatabase()).put("artifacts", value);
   },
@@ -53,43 +73,133 @@ export const storage = {
       ["notebooks", "sources", "annotations", "artifacts"],
       "readwrite",
     );
-    for (const name of [
-      "notebooks",
-      "sources",
-      "annotations",
-      "artifacts",
-    ] as const) {
-      for (const value of values[name]) await tx.objectStore(name).put(value);
+    try {
+      for (const name of [
+        "notebooks",
+        "sources",
+        "annotations",
+        "artifacts",
+      ] as const) {
+        for (const value of values[name]) await tx.objectStore(name).put(value);
+      }
+      await tx.done;
+    } catch (error) {
+      try {
+        tx.abort();
+      } catch {
+        /* A failed request may have already aborted it. */
+      }
+      await tx.done.catch(() => {});
+      throw error;
     }
-    await tx.done;
   },
   async annotation(value: Annotation) {
-    await (await getDatabase()).put("annotations", value);
+    const tx = (await getDatabase()).transaction(
+      ["annotations", "sources"],
+      "readwrite",
+    );
+    if (await tx.objectStore("sources").getKey(value.sourceId))
+      await tx.objectStore("annotations").put(value);
+    await tx.done;
   },
   async removeAnnotation(id: string) {
     await (await getDatabase()).delete("annotations", id);
   },
   async replaceAnnotations(previous: Annotation[], next: Annotation[]) {
-    const tx = (await getDatabase()).transaction("annotations", "readwrite");
-    for (const a of previous)
-      if (!next.some((n) => n.id === a.id)) await tx.store.delete(a.id);
-    for (const a of next)
-      if (previous.find((n) => n.id === a.id) !== a) await tx.store.put(a);
-    await tx.done;
+    const tx = (await getDatabase()).transaction(
+      ["annotations", "sources"],
+      "readwrite",
+    );
+    try {
+      const sources = new Set(await tx.objectStore("sources").getAllKeys());
+      for (const a of previous)
+        if (!next.some((n) => n.id === a.id))
+          await tx.objectStore("annotations").delete(a.id);
+      for (const a of next)
+        if (
+          sources.has(a.sourceId) &&
+          previous.find((n) => n.id === a.id) !== a
+        )
+          await tx.objectStore("annotations").put(a);
+      await tx.done;
+    } catch (error) {
+      try {
+        tx.abort();
+      } catch {
+        /* A failed request may have already aborted it. */
+      }
+      await tx.done.catch(() => {});
+      throw error;
+    }
   },
-  async removeSource(id: string, preservedNotebook?: Notebook) {
+  async removeSource(id: string): Promise<RemovedSource | undefined> {
     const database = await getDatabase();
     const tx = database.transaction(
       ["sources", "annotations", "notebooks"],
       "readwrite",
     );
-    if (preservedNotebook)
-      await tx.objectStore("notebooks").put(preservedNotebook);
-    await tx.objectStore("sources").delete(id);
-    for (const annotation of await tx.objectStore("annotations").getAll())
-      if (annotation.sourceId === id)
+    try {
+      const source = (await tx.objectStore("sources").get(id)) as
+        Source | undefined;
+      const notebook =
+        source &&
+        ((await tx.objectStore("notebooks").get(source.notebookId)) as
+          Notebook | undefined);
+      if (!source || !notebook) {
+        await tx.done;
+        return;
+      }
+      const annotations = (
+        (await tx.objectStore("annotations").getAll()) as Annotation[]
+      ).filter((annotation) => annotation.sourceId === id);
+      const preserved = preserveSourceNotes(notebook, source, annotations);
+      await tx.objectStore("notebooks").put(preserved.notebook);
+      await tx.objectStore("sources").delete(id);
+      for (const annotation of annotations)
         await tx.objectStore("annotations").delete(annotation.id);
-    await tx.done;
+      await tx.done;
+      return { ...preserved, source, annotations };
+    } catch (error) {
+      try {
+        tx.abort();
+      } catch {
+        /* A failed request may have already aborted it. */
+      }
+      await tx.done.catch(() => {});
+      throw error;
+    }
+  },
+  async restoreSource(removed: RemovedSource) {
+    const tx = (await getDatabase()).transaction(
+      ["sources", "annotations", "notebooks"],
+      "readwrite",
+    );
+    try {
+      const notebook = (await tx
+        .objectStore("notebooks")
+        .get(removed.source.notebookId)) as Notebook | undefined;
+      if (!notebook)
+        throw new Error("The notebook for this source no longer exists.");
+      const updated = restoreSourceNotes(
+        notebook,
+        removed.passages,
+        removed.block,
+      );
+      await tx.objectStore("sources").put(removed.source);
+      for (const annotation of removed.annotations)
+        await tx.objectStore("annotations").put(annotation);
+      await tx.objectStore("notebooks").put(updated);
+      await tx.done;
+      return updated;
+    } catch (error) {
+      try {
+        tx.abort();
+      } catch {
+        /* A failed request may have already aborted it. */
+      }
+      await tx.done.catch(() => {});
+      throw error;
+    }
   },
 };
 export function download(blob: Blob, filename: string) {

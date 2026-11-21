@@ -192,6 +192,85 @@ test("invalid backups fail without partial restore data", async () => {
     /invalid|unsupported/,
   );
 });
+test("backup exports reject data the restore schema cannot accept", async () => {
+  const { source } = await fixture();
+  const library = {
+    notebooks: [
+      {
+        id: "n",
+        title: "Title",
+        description: "",
+        createdAt: 1,
+        notes: "",
+        messages: [],
+      },
+    ],
+    sources: [source],
+    annotations: [],
+    artifacts: [],
+  };
+  const oversized = new Blob();
+  Object.defineProperty(oversized, "size", { value: 50 * 1024 * 1024 + 1 });
+  await assert.rejects(
+    createBackup({ ...library, sources: [{ ...source, blob: oversized }] }),
+    /50 MB/,
+  );
+  await assert.rejects(
+    createBackup({
+      ...library,
+      sources: Array.from({ length: 1001 }, (_, index) => ({
+        ...source,
+        id: String(index),
+      })),
+    }),
+    /backup limits/,
+  );
+  await assert.rejects(
+    createBackup({
+      ...library,
+      annotations: [
+        {
+          id: "orphan",
+          sourceId: "missing",
+          page: 1,
+          quote: "",
+          note: "",
+          color: "mint",
+          rects: [],
+          createdAt: 1,
+        },
+      ],
+    }),
+    /missing page/,
+  );
+  library.notebooks[0].title = "A".repeat(1000);
+  const restored = await readBackup(await createBackup(library));
+  const twice = await readBackup(await createBackup(restored));
+  assert.equal(
+    twice.notebooks[0].title,
+    library.notebooks[0].title + " (restored) (restored)",
+  );
+});
+test("legacy Unicode manifests keep the original character-based size allowance", async () => {
+  const notes = "学".repeat(16_700_000);
+  const library = {
+    notebooks: [
+      {
+        id: "unicode",
+        title: "Unicode",
+        description: "",
+        createdAt: 1,
+        notes,
+        messages: [],
+      },
+    ],
+    sources: [],
+    annotations: [],
+    artifacts: [],
+  };
+  const restored = await readBackup(await createBackup(library));
+  assert.equal(restored.notebooks[0].notes, notes);
+});
 test("note-based study citations keep their snapshot and follow the restored notebook ID", async () => {
   const backup = await createBackup({
     notebooks: [

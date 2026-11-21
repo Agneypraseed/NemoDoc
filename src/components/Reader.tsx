@@ -76,7 +76,10 @@ interface Props {
   onPassagePosition?: (y: number) => void;
   onSelectAnnotation: (annotation: Annotation) => void;
   onUpload: () => void;
-  onUpdateSource?: (source: Source) => void;
+  onUpdateSource?: (
+    id: string,
+    patch: Partial<Pick<Source, "readingState" | "bookmarks" | "pageAspects">>,
+  ) => void;
   onUndo?: () => void;
   onRedo?: () => void;
   canUndo?: boolean;
@@ -278,21 +281,32 @@ export function Reader({
   const fractionRef = useRef(0),
     resumeRef = useRef(false);
   const persistTimer = useRef<ReturnType<typeof setTimeout>>(undefined);
+  const pendingReadingState = useRef<{
+    id: string;
+    state: NonNullable<Source["readingState"]>;
+  }>(undefined);
+  const initializedSource = useRef<string>(undefined);
+  const flushReadingState = () => {
+    clearTimeout(persistTimer.current);
+    const pending = pendingReadingState.current;
+    pendingReadingState.current = undefined;
+    if (pending)
+      updateRef.current?.(pending.id, { readingState: pending.state });
+  };
   const persist = () => {
     clearTimeout(persistTimer.current);
-    persistTimer.current = setTimeout(() => {
-      const current = sourceRef.current;
-      if (current)
-        updateRef.current?.({
-          ...current,
-          readingState: {
-            page: currentPage.current,
-            mode,
-            zoom,
-            fraction: fractionRef.current,
-          },
-        });
-    }, 300);
+    const current = sourceRef.current;
+    if (!current || initializedSource.current !== current.id) return;
+    pendingReadingState.current = {
+      id: current.id,
+      state: {
+        page: currentPage.current,
+        mode,
+        zoom,
+        fraction: fractionRef.current,
+      },
+    };
+    persistTimer.current = setTimeout(flushReadingState, 300);
   };
   const pagesRef = useRef(new Map<number, HTMLDivElement>());
   const passagePosition = useRef(onPassagePosition);
@@ -358,10 +372,21 @@ export function Reader({
     currentPage.current = page;
     setPageInput(String(page));
   }, [page]);
-  useEffect(() => () => clearTimeout(persistTimer.current), []);
+  useLayoutEffect(() => () => flushReadingState(), [source?.id]);
+  useEffect(() => {
+    const onHidden = () => {
+      if (document.hidden) flushReadingState();
+    };
+    window.addEventListener("pagehide", flushReadingState);
+    document.addEventListener("visibilitychange", onHidden);
+    return () => {
+      window.removeEventListener("pagehide", flushReadingState);
+      document.removeEventListener("visibilitychange", onHidden);
+    };
+  }, []);
   useEffect(() => {
     if (source) persist();
-  }, [mode, zoom]);
+  }, [page, mode, zoom]);
   useEffect(() => {
     if (!evidence) {
       setSupport([]);
@@ -397,7 +422,7 @@ export function Reader({
     return () => observer.disconnect();
   }, []);
   useEffect(() => {
-    clearTimeout(persistTimer.current);
+    initializedSource.current = source?.id;
     setDoc(undefined);
     setError("");
     setSelection(undefined);
@@ -434,10 +459,7 @@ export function Reader({
           setPageAspects(dimensions);
           setDoc(pdf);
           if (!source.pageAspects && sourceRef.current?.id === source.id)
-            updateRef.current?.({
-              ...sourceRef.current,
-              pageAspects: dimensions,
-            });
+            updateRef.current?.(source.id, { pageAspects: dimensions });
         }
       })
       .catch(() => {
@@ -785,7 +807,7 @@ export function Reader({
                 const bookmarks = source.bookmarks?.includes(number)
                   ? source.bookmarks.filter((p) => p !== number)
                   : [...(source.bookmarks ?? []), number].sort((a, b) => a - b);
-                onUpdateSource?.({ ...source, bookmarks });
+                onUpdateSource?.(source.id, { bookmarks });
               }
             }}
           >
