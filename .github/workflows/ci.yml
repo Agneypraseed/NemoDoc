@@ -1,0 +1,70 @@
+name: Verify
+on:
+  push:
+    branches: [main]
+  pull_request:
+permissions:
+  contents: read
+concurrency:
+  group: verify-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:17
+        env:
+          POSTGRES_USER: nemodoc
+          POSTGRES_PASSWORD: fixture-owner-password
+          POSTGRES_DB: nemodoc_test
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd "pg_isready -U nemodoc -d nemodoc_test"
+          --health-interval 5s --health-timeout 3s --health-retries 20
+    env:
+      TEST_DATABASE_URL: postgresql://nemodoc:fixture-owner-password@127.0.0.1:5432/nemodoc_test
+      TEST_READ_DATABASE_URL: postgresql://agent_reader:fixture-reader-password@127.0.0.1:5432/nemodoc_test
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+      - run: npm ci
+      - run: npx playwright install --with-deps chromium
+      - name: Create restricted database reader
+        env:
+          PGPASSWORD: fixture-owner-password
+        run: |
+          psql -h 127.0.0.1 -U nemodoc -d nemodoc_test -v ON_ERROR_STOP=1 <<'SQL'
+          CREATE ROLE agent_reader LOGIN PASSWORD 'fixture-reader-password' NOSUPERUSER NOCREATEDB NOCREATEROLE NOINHERIT;
+          REVOKE CREATE ON SCHEMA public FROM PUBLIC;
+          SQL
+      - run: npm run verify
+      - run: npm run test:postgres
+      - run: npm run test:e2e
+      - uses: actions/upload-artifact@v4
+        if: failure()
+        with:
+          name: browser-failure-traces
+          path: test-results
+          retention-days: 7
+  container:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build production image
+        run: docker build -t nemodoc-ci .
+      - name: Check production startup
+        run: |
+          docker run --detach --name nemodoc-ci --publish 127.0.0.1:3001:3001 nemodoc-ci
+          trap 'docker logs nemodoc-ci; docker rm --force nemodoc-ci' EXIT
+          for attempt in $(seq 1 30); do
+            if curl --fail http://127.0.0.1:3001/api/agent/workspace/status; then
+              curl --fail http://127.0.0.1:3001/app
+              exit 0
+            fi
+            sleep 1
+          done
+          exit 1
