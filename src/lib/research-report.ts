@@ -2,6 +2,12 @@ import type { AgentRun } from "../agent-types";
 import type { Notebook, Source } from "../types";
 import type { WorkflowRun } from "../workspace-types";
 import { citationReferences } from "./citations";
+import { fieldLabel } from "./shortlist-view";
+import type {
+  ShortlistCandidate,
+  ShortlistObservation,
+  VerifiedShortlist,
+} from "../shortlist-types";
 
 /** A portable report includes only evidence actually cited in the saved text. */
 export function researchReportMarkdown(
@@ -110,7 +116,12 @@ export function agentReportMarkdown(run: AgentRun) {
     "",
     `Run: ${run.id} / ${run.status} / ${run.connection.model}`,
     "",
-    run.answer,
+    ...(run.shortlist ? shortlistMarkdown(run.shortlist) : [run.answer]),
+    ...(run.shortlist
+      ? (run.sourceActivity ?? [])
+          .filter((s) => s.failures > 0)
+          .map((s) => `Couldn’t verify all records from ${s.serverName}.`)
+      : []),
     "",
     "### Cited evidence",
     "",
@@ -118,7 +129,71 @@ export function agentReportMarkdown(run: AgentRun) {
       .filter((c) => cited.has(c.id))
       .map(
         (c) =>
-          `- [${c.id}] ${c.sourceName}${c.kind === "web" ? `: ${c.url}` : c.kind === "file" ? " (text file)" : `, page ${c.page}`}\n\n  > ${c.text.trim().replace(/\r?\n/g, "\n  > ")}`,
+          `- [${c.id}] ${c.sourceName}${c.kind === "mcp" ? " · " + [c.sourceUri, c.evidenceLevel, c.revision, c.retrievedAt && new Date(c.retrievedAt).toISOString()].filter(Boolean).join(" · ") : c.kind === "web" ? `: ${c.url}` : c.kind === "file" ? " (text file)" : `, page ${c.page}`}\n\n  > ${c.text.trim().replace(/\r?\n/g, "\n  > ")}`,
       ),
   ].join("\n");
+}
+
+function shortlistMarkdown(shortlist: VerifiedShortlist) {
+  const observation = (item: ShortlistObservation) => [
+    `  - ${item.value} [${item.citationId}] · ${item.sourceName} · ${item.evidenceLevel}`,
+    `    ${[item.sourceUri, item.revision, new Date(item.retrievedAt).toISOString()].filter(Boolean).join(" · ")}`,
+    `    > ${item.excerpt.replace(/\r?\n/g, "\n    > ")}`,
+  ];
+  const rows = (candidates: ShortlistCandidate[]) =>
+    candidates.flatMap((c) => [
+      "",
+      `#### ${c.name}`,
+      ...observation(c.identity),
+      ...c.fields.flatMap((f) => [
+        `- ${fieldLabel(f)} · ${f.status}`,
+        ...f.observations.flatMap(observation),
+      ]),
+    ]);
+  const result = [
+    "",
+    "### Verified comparison",
+    ...(shortlist.selectionNote ? [shortlist.selectionNote] : []),
+    ...rows(shortlist.candidates),
+  ];
+  const changes = shortlist.changes;
+  if (changes) {
+    const names = new Map(
+      [...changes.previousCandidates, ...shortlist.candidates].map((c) => [
+        c.id,
+        c.name,
+      ]),
+    );
+    result.push(
+      "",
+      "### Changes since the previous check",
+      ...changes.added.map((id) => `- New match · ${names.get(id) ?? id}`),
+      ...changes.changed.map(
+        (c) =>
+          `- Changed · ${names.get(c.id) ?? c.id} · ${c.fields.join(", ")}`,
+      ),
+      ...changes.unverified.map(
+        (id) => `- Couldn’t verify · ${names.get(id) ?? id}`,
+      ),
+    );
+    if (
+      !changes.added.length &&
+      !changes.changed.length &&
+      !changes.unverified.length
+    )
+      result.push("No material changes.");
+    if (changes.previousCandidates.length)
+      result.push(
+        "",
+        "### Previous observations",
+        ...rows(changes.previousCandidates),
+      );
+    if (changes.refreshedOutsideSelection?.length)
+      result.push(
+        "",
+        "### Rechecked models outside the current shortlist",
+        ...rows(changes.refreshedOutsideSelection),
+      );
+  }
+  return result;
 }

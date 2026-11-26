@@ -84,6 +84,14 @@ const labels: Record<string, [string, string]> = {
   ],
   update_plan: ["Updating the plan", "Updated the plan"],
   save_study_material: ["Preparing study material", "Saved study material"],
+  save_shortlist: [
+    "Checking comparison evidence",
+    "Saved the verified comparison",
+  ],
+  save_model_comparison: [
+    "Checking model evidence",
+    "Saved the model comparison",
+  ],
   remember_progress: ["Recording progress", "Recorded progress"],
   schedule_review: ["Scheduling a review", "Scheduled a review"],
   propose_actions: [
@@ -94,6 +102,19 @@ const labels: Record<string, [string, string]> = {
   query_progress: ["Checking study progress", "Checked study progress"],
 };
 export function actionLabel(tool: string, active: boolean) {
+  if (/^mcp_\d+_/.test(tool)) {
+    const name = tool.replace(/^mcp_\d+_/, "");
+    const action = {
+      search_models: [
+        "Searching the model catalog",
+        "Searched the model catalog",
+      ],
+      read_model_card: ["Reading a model card", "Read a model card"],
+      search_papers: ["Searching for papers", "Searched for papers"],
+      read_paper: ["Reading a paper record", "Read a paper record"],
+    }[name];
+    return action?.[active ? 0 : 1] ?? name.replaceAll("_", " ");
+  }
   return labels[tool]?.[active ? 0 : 1] ?? tool.replaceAll("_", " ");
 }
 export const feedStageLabels: Record<string, string> = {
@@ -266,12 +287,26 @@ export function buildAgentFeed(
         /* Invalid tool arguments are represented by the recorded error. */
       }
       action.query = text(args.query);
+      if (/^mcp_\d+_/.test(tool))
+        action.summary = text(event.payload.serverName);
       action.url = publicSourceUrl(args.url);
     } else {
       const result = record(event.payload.result);
       action.status = result.error ? "failed" : status(event.payload.status);
       action.label = actionLabel(tool, false);
       action.summary = text(event.payload.summary ?? result.error);
+      if (
+        /^mcp_\d+_/.test(tool) &&
+        action.status === "completed" &&
+        Array.isArray(result.items)
+      ) {
+        action.sources = result.items.slice(0, 30).flatMap((item) => {
+          const row = record(item);
+          if (row.evidence === true) return sourceRows(row);
+          if (row.evidence === false) return sourceRows({ candidates: [row] });
+          return [];
+        });
+      }
       // Only retrieval tools can yield evidence rows; writes and drafts never become evidence.
       if (
         [

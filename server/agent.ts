@@ -11,7 +11,10 @@ import {
   delegationLimits,
   type DelegatedExecution,
 } from "./agent-delegation.ts";
-import { agentResponseSchema as responseSchema } from "./agent-response.ts";
+import {
+  agentResponseSchema as responseSchema,
+  modelSaveResponseSchema,
+} from "./agent-response.ts";
 import type express from "express";
 import { createHash, randomUUID } from "node:crypto";
 import { z } from "zod";
@@ -20,6 +23,7 @@ import {
   skillInput,
   sharedSource,
   taskInput,
+  taskMcpGrants,
   type AgentRun,
   type AgentTask,
   type AgentCitation,
@@ -54,6 +58,23 @@ import {
   agentFileLimit,
 } from "../src/agent-file-types.ts";
 import { WebResearch, type WebCandidate } from "./workspace/web-research.ts";
+import type { McpResearchRegistry } from "./mcp/registry.ts";
+import {
+  advanceShortlistBaseline,
+  hubRepository,
+  compareShortlist,
+  cardPaperIds,
+  modelComparison,
+  modelComparisonInput,
+  openedModelCards,
+  parseShortlistInput,
+  selectModelCards,
+  requestedLanguageTags,
+  requestedShortlistSize,
+  shortlistInput,
+  verifyShortlist,
+  shortlistReport,
+} from "./shortlist.ts";
 import {
   citationIssues,
   citationReferences,
@@ -74,7 +95,10 @@ const review = z
     hoursFromNow: z.number().int().min(1).max(168),
   })
   .strict();
+class McpPermissionError extends ToolAccessError {}
 const toolSchemas = {
+  save_shortlist: shortlistInput,
+  save_model_comparison: modelComparisonInput,
   delegate_agents: delegationInput,
   search_sources: query,
   read_passage: passage,
@@ -102,6 +126,10 @@ const toolSchemas = {
     .strict(),
 };
 const descriptions: Record<keyof typeof toolSchemas, string> = {
+  save_model_comparison:
+    "Finish a comparison of Hugging Face models. Send only the exact opened repository IDs separated by commas in modelIds. Original pinned cards and metadata supply the comparison cells. Linked papers and external pages are used only where they support the model being compared.",
+  save_shortlist:
+    "Finish the verified shortlist. Each candidate needs its original opened identity citation (a revision-pinned card for Hub models). For each field transcribe values and short verbatim excerpts with their numeric citation IDs. Empty observations mean missing. Include distinct conflicting observations. For benchmark scores provide benchmark name, language, split and metric exactly as evidenced. Search leads cannot be cited.",
   delegate_agents:
     "Delegate independent research assignments to up to three specialist agents at once, at most four total per run. Use researcher for selected notebook sources/files and web_researcher for public pages or papers. They return cited evidence and cannot change data or delegate. Give each a clear, focused assignment; synthesize their results and complete actions yourself.",
   search_sources:
@@ -164,6 +192,7 @@ export class AgentWorker {
     private traces?: TraceStore,
     readonly web?: WebResearch,
     readonly files = new AgentFiles(data),
+    readonly mcp?: Pick<McpResearchRegistry, "tools" | "call">,
   ) {}
   start() {
     this.timer = setInterval(() => {
@@ -193,6 +222,7 @@ export class AgentWorker {
         );
   }
   permitted(task: AgentTask) {
+    this.checkMcpPermissions(task);
     const selected = this.data.state.sources.filter(
       (s) => s.notebookId === task.notebookId && task.sourceIds.includes(s.id),
     );
@@ -213,12 +243,39 @@ export class AgentWorker {
     if (
       !selected.some((s) => s.pages.some((p) => p.trim())) &&
       !files.length &&
-      !task.allowWeb
+      !task.allowWeb &&
+      !task.mcpSources?.length
     )
       throw new Error(
         "Approved sources have no readable text. Run OCR and approve the updated text before starting a task.",
       );
     return selected;
+  }
+  private checkMcpPermissions(task: AgentTask) {
+    for (const grant of task.mcpSources ?? []) {
+      try {
+        if (!this.mcp)
+          throw new Error("Research server access is unavailable.");
+        this.mcp.tools([grant]);
+      } catch (error) {
+        throw new McpPermissionError(
+          `Review access to ${grant.serverId}: ${(error as Error).message}`,
+        );
+      }
+    }
+  }
+  recheckMcpPermissions() {
+    for (const task of this.data.state.tasks) {
+      if (!task.mcpSources?.length || task.status !== "active") continue;
+      try {
+        this.checkMcpPermissions(task);
+      } catch (error) {
+        task.status = "paused";
+        task.pauseReason = (error as Error).message;
+        this.abort(task.id);
+      }
+    }
+    this.data.flush();
   }
   async tick(now = Date.now()) {
     if (this.ticking) return;
@@ -303,7 +360,18 @@ export class AgentWorker {
   private async execute(task: AgentTask, now: number) {
     const state = this.data.state;
     const wasManual = task.manualRun;
-    const maxMainCalls = task.allowDelegation ? delegationLimits.mainCalls : 8;
+    const maxMainCalls = task.verifiedShortlist
+      ? 18
+      : task.allowDelegation
+        ? delegationLimits.mainCalls
+        : 8;
+    const maxTools = task.verifiedShortlist
+      ? task.allowDelegation
+        ? 50
+        : 36
+      : task.allowDelegation
+        ? delegationLimits.tools
+        : 20;
     const run: AgentRun = {
       id: randomUUID(),
       traceId: "",
@@ -328,7 +396,7 @@ export class AgentWorker {
       },
       agents: [],
       modelCallLimit: task.allowDelegation
-        ? delegationLimits.totalCalls
+        ? maxMainCalls + delegationLimits.agents * delegationLimits.calls
         : maxMainCalls,
       calls: 0,
       files: [],
@@ -337,8 +405,11 @@ export class AgentWorker {
         fileIds: task.fileIds ?? [],
         writeFiles: !!task.allowFileWrites,
         delegation: !!task.allowDelegation,
+        mcpSources: task.mcpSources,
       },
     };
+    if (task.mcpSources?.length || task.verifiedShortlist)
+      run.sourceActivity = [];
     run.traceId = run.id;
     state.runs.unshift(run);
     state.runs = state.runs.slice(0, 100);
@@ -396,7 +467,11 @@ export class AgentWorker {
     ) => {
       let existing = run.citations.find(
         (x) =>
-          x.sourceId === c.sourceId && x.page === c.page && x.text === c.text,
+          x.sourceId === c.sourceId &&
+          x.page === c.page &&
+          x.text === c.text &&
+          x.revision === c.revision &&
+          x.sourceUri === c.sourceUri,
       );
       if (!existing) {
         existing = { ...c, id: run.citations.length + 1 };
@@ -479,10 +554,73 @@ export class AgentWorker {
       run.sent.memories = structuredClone(memories);
       run.sent.plan =
         state.plans.find((p) => p.notebookId === task.notebookId)?.text || "";
-      const tools = Object.entries(toolSchemas)
+      const mcpTools = new Map(
+        (task.mcpSources?.length ? this.mcp!.tools(task.mcpSources) : []).map(
+          (tool, index) => [
+            `mcp_${index}_${tool.name.replace(/[^a-zA-Z0-9_-]/g, "_").slice(0, 52)}`,
+            tool,
+          ],
+        ),
+      );
+      const appliedTurnTools = new Map<string, Set<string>>();
+      const hubLeads = new Set<string>();
+      const attemptedCards = new Set<string>();
+      const cardTool = [...mcpTools].find(
+        ([, source]) =>
+          source.serverId === "huggingface" &&
+          source.name === "read_model_card",
+      )?.[0];
+      const paperTool = [...mcpTools].find(
+        ([, source]) =>
+          source.serverId === "arxiv" && source.name === "read_paper",
+      )?.[0];
+      const hubSearch = [...mcpTools].find(
+        ([, source]) =>
+          source.serverId === "huggingface" && source.name === "search_models",
+      )?.[0];
+      const paperSearch = [...mcpTools].find(
+        ([, source]) =>
+          source.serverId === "arxiv" && source.name === "search_papers",
+      )?.[0];
+      const taskRequest = [task.prompt, task.instructions]
+        .filter(Boolean)
+        .join(" ");
+      const hubComparison =
+        !!cardTool &&
+        /\b(?:models?|embeddings?)\b/i.test(taskRequest) &&
+        task.mcpSources?.every((source) =>
+          ["huggingface", "arxiv"].includes(source.serverId),
+        );
+      const targetSize = task.verifiedShortlist
+        ? requestedShortlistSize(task)
+        : undefined;
+      let leadTurn = 0;
+      const wantsPaper =
+        !!paperTool && /\b(arxiv|papers?|abstracts?)\b/i.test(taskRequest);
+      const wantsWeb =
+        task.allowWeb &&
+        /\b(benchmark|public web|public page|publisher|website)\b/i.test(
+          taskRequest,
+        );
+      const languages =
+        task.verifiedShortlist && cardTool
+          ? requestedLanguageTags(taskRequest)
+          : [];
+      const attemptedPapers = new Set<string>();
+      const previousModels = (task.shortlistBaseline?.candidates ?? [])
+        .filter((c) => c.id.startsWith("hf:"))
+        .map((c) => c.id.slice(3));
+      let savingModels = false;
+      const tools: AgentToolDefinition[] = Object.entries(toolSchemas)
         .filter(
           ([name]) =>
             (name !== "delegate_agents" || task.allowDelegation) &&
+            (name !== "save_shortlist" || task.verifiedShortlist) &&
+            (name !== "save_model_comparison" ||
+              (task.verifiedShortlist && !!cardTool)) &&
+            (!["search_sources", "read_passage"].includes(name) ||
+              task.sourceIds.length > 0 ||
+              !task.mcpSources?.length) &&
             (name !== "remember_progress" || task.allowMemory) &&
             (name !== "schedule_review" || task.allowSchedule) &&
             (!["search_web", "read_web"].includes(name) || task.allowWeb) &&
@@ -499,14 +637,69 @@ export class AgentWorker {
             parameters: z.toJSONSchema(schema),
           },
         }));
+      for (const [name, tool] of mcpTools) {
+        tools.push({
+          type: "function",
+          function: {
+            name,
+            description: `Read-only research on ${tool.serverName}. ${tool.description}`,
+            parameters: tool.inputSchema,
+          },
+        });
+      }
+      const completeShortlist = (
+        candidates: ReturnType<typeof verifyShortlist>,
+        reason?: string,
+        outside: ReturnType<typeof verifyShortlist> = [],
+      ) => {
+        let note: string | undefined;
+        if (targetSize && candidates.length > targetSize) {
+          if (leadTurn < maxMainCalls)
+            throw Error(
+              `Select exactly ${targetSize} from the opened candidate IDs. You supplied ${candidates.length}: ${candidates.map((c) => c.id).join(", ")}.`,
+            );
+          candidates = candidates.slice(0, targetSize);
+          note = `Kept the first ${targetSize} verified candidates in the supplied ranking to match the requested shortlist size.`;
+        } else if (targetSize && candidates.length < targetSize) {
+          note =
+            `Verified ${candidates.length} of the ${targetSize} requested candidates.` +
+            (reason
+              ? " " + reason
+              : " The available observations did not establish additional qualifying candidates.");
+        }
+        run.shortlist = compareShortlist(
+          candidates,
+          task.shortlistBaseline,
+          outside,
+        );
+        if (targetSize) run.shortlist.requestedSize = targetSize;
+        if (note) run.shortlist.selectionNote = note;
+        run.answer = shortlistReport(run.shortlist, run.sourceActivity || []);
+      };
       const messages: any[] = [
         {
           role: "system",
           content:
-            agentSystemRules(
-              !!task.allowDelegation,
-              delegationLimits.mainCalls,
-            ) +
+            agentSystemRules(!!task.allowDelegation, maxMainCalls) +
+            (mcpTools.size
+              ? "Use only the research tools supplied for this task. Discovery leads are not evidence. Open the original candidate, paper, or benchmark with a permitted read tool. Preserve source and evidence level; an abstract is not full-text evidence. "
+              : "") +
+            (task.verifiedShortlist
+              ? "Discover plausible identities, then immediately open their original records. For Hub model comparisons open the requested revision-pinned cards, check requested papers and external benchmarks, then call save_model_comparison with just the comma-separated repository IDs. For other catalogs call save_shortlist with verified values and verbatim excerpts. Compare scores only within matching benchmark, language, split and metric. Leave unsupported fields missing. "
+              : "") +
+            (targetSize
+              ? `Shortlist target: exactly ${targetSize} candidates. Choose which qualify and rank them. If evidence supports fewer, give the limitation in shortfallReason. `
+              : "") +
+            (task.shortlistBaseline
+              ? "\nPrevious candidates to refresh alongside discovery of new candidates. Recheck these stable identities and fields using current sources: " +
+                JSON.stringify(
+                  task.shortlistBaseline.candidates.map((c) => ({
+                    id: c.id,
+                    fields: c.fields.map((f) => f.key),
+                  })),
+                ) +
+                "\n"
+              : "") +
             "Current time: " +
             new Date(now).toISOString() +
             "\nSkill instructions: " +
@@ -545,6 +738,8 @@ export class AgentWorker {
         requestTools: AgentToolDefinition[],
         execution?: DelegatedExecution,
         finalTurn = false,
+        requiredTool?: string,
+        instruction?: string,
       ) => {
         check();
         if (run.calls >= run.modelCallLimit!)
@@ -562,6 +757,11 @@ export class AgentWorker {
           !!(execution
             ? execution.agent.citationIds.length
             : run.citations.length);
+        const offered = finalAnswer ? [] : requestTools;
+        appliedTurnTools.set(
+          execution?.agent.id ?? "lead",
+          new Set(offered.map((t) => t.function.name)),
+        );
         const body = {
           model: config.model,
           messages: finalAnswer
@@ -584,9 +784,15 @@ export class AgentWorker {
                     ". Filenames and page numbers alone are not citations. State any limitations and report only actions with successful tool results.",
                 },
               ]
-            : requestMessages,
-          tools: finalAnswer ? [] : requestTools,
-          tool_choice: finalAnswer ? "none" : "auto",
+            : instruction
+              ? [...requestMessages, { role: "user", content: instruction }]
+              : requestMessages,
+          tools: offered,
+          tool_choice: requiredTool
+            ? { type: "function", function: { name: requiredTool } }
+            : finalAnswer
+              ? "none"
+              : "auto",
           stream: false,
           temperature: 0.2,
           max_tokens: 4096,
@@ -632,7 +838,9 @@ export class AgentWorker {
           configuredModel: config.model,
         });
         check();
-        const result = responseSchema.parse(raw);
+        const result = (requiredTool === "save_model_comparison"
+          ? modelSaveResponseSchema
+          : responseSchema).parse(raw);
         if (finalAnswer && result.choices[0].message.tool_calls?.length)
           throw new Error(
             "The model requested a tool after its final answer was required.",
@@ -655,6 +863,7 @@ export class AgentWorker {
       const executeTool = async (
         call: AgentToolCall,
         execution?: DelegatedExecution,
+        initiator?: "watch-refresh" | "card-reference",
       ): Promise<unknown> => {
         check();
         await setStage("retrieving", run.calls);
@@ -662,6 +871,26 @@ export class AgentWorker {
         let summary: string;
         let validated = false;
         let retrievalAttempt = false;
+        const remote = mcpTools.get(call.function.name);
+        const source = remote
+          ? { id: remote.serverId, name: remote.serverName }
+          : ["search_web", "read_web"].includes(call.function.name)
+            ? { id: "web", name: "Public web" }
+            : undefined;
+        let activity = run.sourceActivity?.find(
+          (item) => item.serverId === source?.id,
+        );
+        if (run.sourceActivity && source && !activity) {
+          activity = {
+            serverId: source.id,
+            serverName: source.name,
+            calls: 0,
+            candidates: 0,
+            failures: 0,
+          };
+          run.sourceActivity.push(activity);
+        }
+        let candidateCount: number | undefined;
         const observe = (field: keyof typeof retrieval, count = 1) => {
           retrieval[field] += count;
           if (execution) execution.retrieval[field] += count;
@@ -686,24 +915,41 @@ export class AgentWorker {
         );
         await toolSpan?.event("tool.call", {
           tool: call.function.name,
+          initiator,
+          serverName: remote?.serverName,
+          toolName: remote?.name,
           arguments: call.function.arguments,
         });
         try {
-          if (
-            ++toolCount > (task.allowDelegation ? delegationLimits.tools : 20)
-          )
+          if (++toolCount > maxTools)
             throw new ToolAccessError(
-              `The run reached its ${task.allowDelegation ? delegationLimits.tools : 20}-action limit. Try a smaller task.`,
+              `The run reached its ${maxTools}-action limit. Try a smaller task.`,
             );
           const name = call.function.name as keyof typeof toolSchemas;
+          const rawArgs = JSON.parse(call.function.arguments);
+          const scopedFollowUp =
+            !execution &&
+            task.verifiedShortlist &&
+            ((initiator === "watch-refresh" &&
+              name === cardTool &&
+              previousModels.includes(rawArgs?.modelId)) ||
+              (initiator === "card-reference" &&
+                name === paperTool &&
+                wantsPaper &&
+                [...openedModelCards(run.citations).values()].some((card) =>
+                  cardPaperIds(card, run.citations).includes(rawArgs?.id),
+                )));
           if (
-            !Object.hasOwn(toolSchemas, name) ||
-            !(execution?.tools ?? tools).some((t) => t.function.name === name)
+            (!Object.hasOwn(toolSchemas, name) && !remote) ||
+            (!scopedFollowUp &&
+              !appliedTurnTools.get(execution?.agent.id ?? "lead")?.has(name))
           )
             throw new ToolAccessError("This tool is not authorized.");
-          const args = toolSchemas[name].parse(
-            JSON.parse(call.function.arguments),
-          ) as any;
+          const args = remote
+            ? z.record(z.string(), z.unknown()).parse(rawArgs)
+            : name === "save_shortlist"
+              ? parseShortlistInput(rawArgs)
+              : (toolSchemas[name].parse(rawArgs) as any);
           const sources = this.permitted(task);
           if (name === "read_file")
             this.files.assertReadable(task, args.fileId, run);
@@ -763,6 +1009,7 @@ export class AgentWorker {
           );
           check();
           validated = true;
+          if (activity) activity.calls++;
           if (["search_sources", "search_web"].includes(name)) {
             retrievalAttempt = true;
             observe("searches");
@@ -770,7 +1017,188 @@ export class AgentWorker {
             retrievalAttempt = true;
             observe("reads");
           }
-          if (name === "delegate_agents") {
+          if (remote) {
+            retrievalAttempt = true;
+            if (name === paperTool && typeof args.id === "string")
+              attemptedPapers.add(args.id);
+            if (
+              call.function.name === cardTool &&
+              typeof args.modelId === "string"
+            )
+              attemptedCards.add(args.modelId);
+            const result = await this.mcp!.call(
+              task.mcpSources!,
+              remote.serverId,
+              remote.name,
+              args,
+              controller.signal,
+            );
+            check();
+            for (const item of result.items)
+              if (
+                remote.serverId === "huggingface" &&
+                item.entityId?.startsWith("hf:")
+              )
+                hubLeads.add(item.entityId.slice(3));
+            const discoveryTool = /search|list|discover/i.test(remote.name);
+            const discovery =
+              discoveryTool ||
+              result.items.some((item) => item.level === "lead");
+            observe(discovery ? "searches" : "reads");
+            if (
+              !discoveryTool &&
+              !result.items.some((item) => item.level !== "lead")
+            ) {
+              // A read can legally return no records or only unverified leads.
+              // It cannot establish that a previously observed value disappeared.
+              observe("failures");
+              if (activity) activity.failures++;
+            }
+            candidateCount = discovery ? result.items.length : 0;
+            observe("candidates", candidateCount);
+            if (activity) activity.candidates += candidateCount;
+            output = {
+              items: result.items.map((item) => {
+                if (item.level === "lead") return { ...item, evidence: false };
+                const citation = addCitation(
+                  {
+                    sourceId:
+                      "mcp:" +
+                      createHash("sha256")
+                        .update(JSON.stringify([remote.serverId, item.uri]))
+                        .digest("hex"),
+                    serverId: remote.serverId,
+                    sourceName: item.title,
+                    sourceUri: item.uri,
+                    url: item.url,
+                    page: 1,
+                    kind: "mcp",
+                    text: item.text,
+                    retrievedAt: item.retrievedAt,
+                    revision: item.revision,
+                    entityId: ["huggingface", "arxiv"].includes(remote.serverId)
+                      ? item.entityId
+                      : `mcp:${remote.serverId}:${item.entityId ?? item.uri}`,
+                    evidenceLevel: item.level,
+                    hubMetadata:
+                      remote.serverId === "huggingface"
+                        ? item.hubMetadata
+                        : undefined,
+                  },
+                  execution,
+                );
+                return { ...citation, evidence: true };
+              }),
+            };
+            summary = `${remote.serverName} · ${remote.name} · ${result.items.length} ${discovery ? "candidates" : "records"}`;
+          } else if (name === "save_model_comparison") {
+            const cards = selectModelCards(args.modelIds, run.citations);
+            savingModels = true;
+            if (needsPaperDiscovery() && leadTurn < maxMainCalls - 2)
+              throw Error(
+                "No paper identifier was present on the opened cards. Search the selected arXiv source for an original publication before saving.",
+              );
+            const refreshed = openedModelCards(run.citations);
+            if (
+              targetSize &&
+              cards.length > targetSize &&
+              leadTurn < maxMainCalls
+            )
+              throw Error(
+                `Select exactly ${targetSize} models. Choose the most relevant from these opened IDs: ${[...refreshed.keys()].join(", ")}.`,
+              );
+            if (
+              targetSize &&
+              cards.length < targetSize &&
+              !args.shortfallReason &&
+              ((refreshed.size >= targetSize && leadTurn < maxMainCalls) ||
+                (leadTurn < maxMainCalls - 3 &&
+                  [...hubLeads].some((id) => !attemptedCards.has(id))))
+            )
+              throw Error(
+                `The task requests ${targetSize} models. Select the qualifying models or supply a shortfallReason. Available opened IDs: ${[...refreshed.keys()].join(", ")}.`,
+              );
+            if (
+              wantsWeb &&
+              !webVerificationAttempted() &&
+              leadTurn < maxMainCalls - 2
+            )
+              throw Error(
+                "First search for and read an external publisher or benchmark page for the selected models.",
+              );
+            if (wantsPaper && paperTool) {
+              const byModel = cards.map((card) =>
+                cardPaperIds(card, run.citations),
+              );
+              const refs = new Set([
+                ...byModel.flatMap((ids) => ids.slice(0, 1)),
+                ...byModel.flat(),
+              ]);
+              const missing = [...refs].filter(
+                (id) =>
+                  !attemptedPapers.has(id) &&
+                  !run.citations.some(
+                    (c) =>
+                      c.serverId === "arxiv" &&
+                      (c.revision === id || c.entityId === "arxiv:" + id),
+                  ),
+              );
+              for (const id of missing.slice(
+                0,
+                Math.min(3, maxTools - toolCount),
+              )) {
+                await followUp(paperTool, { id }, "card-reference");
+                check();
+              }
+            }
+            const selected = targetSize ? cards.slice(0, targetSize) : cards;
+            const outside = [...refreshed.values()].filter(
+              (c) =>
+                previousModels.includes(c.entityId!.slice(3)) &&
+                !selected.includes(c),
+            );
+            completeShortlist(
+              modelComparison(cards, run, languages),
+              args.shortfallReason,
+              modelComparison(outside, run, languages),
+            );
+            const saved = run.shortlist!.candidates.length;
+            output = { saved: true, candidates: saved };
+            summary = `Saved ${saved} verified model comparisons`;
+          } else if (name === "save_shortlist") {
+            if (
+              !args.candidates.length &&
+              (!retrieval.searches || retrieval.candidates) &&
+              !retrieval.failures
+            )
+              throw new Error(
+                "Open candidate records before saving; a blank shortlist needs actual empty discovery or unavailable sources.",
+              );
+            const candidates = verifyShortlist(args, run);
+            if (
+              hubComparison &&
+              (wantsPaper || wantsWeb) &&
+              candidates.some((c) => c.id.startsWith("hf:")) &&
+              run.citations.some((c) => c.hubMetadata)
+            )
+              throw Error(
+                "For the requested Hub comparison and external checks call save_model_comparison with the selected comma-separated original repository IDs.",
+              );
+            if (
+              targetSize &&
+              candidates.length &&
+              candidates.length < targetSize &&
+              !args.shortfallReason &&
+              leadTurn < maxMainCalls - 2
+            )
+              throw Error(
+                `The task requests ${targetSize} candidates. Select the remaining qualifying identities or give the evidence limitation in shortfallReason.`,
+              );
+            completeShortlist(candidates, args.shortfallReason);
+            const saved = run.shortlist!.candidates.length;
+            output = { saved: true, candidates: saved };
+            summary = `Saved ${saved} verified shortlist candidates`;
+          } else if (name === "delegate_agents") {
             output = await delegateAgents(args, {
               task,
               run,
@@ -865,8 +1293,13 @@ export class AgentWorker {
             );
             check();
             observe("candidates", candidates.length);
-            for (const candidate of candidates)
+            candidateCount = candidates.length;
+            if (activity) activity.candidates += candidateCount;
+            for (const candidate of candidates) {
               webCandidates.set(candidate.url, candidate);
+              const repo = hubRepository(candidate.url);
+              if (repo) hubLeads.add(repo);
+            }
             output = {
               candidates,
               evidence: false,
@@ -1012,7 +1445,19 @@ export class AgentWorker {
             summary = `Scheduled one review for ${new Date(next.dueAt).toLocaleString()}`;
           }
         } catch (error) {
-          if (retrievalAttempt) observe("failures");
+          if (
+            !execution &&
+            hubComparison &&
+            call.function.name === "save_shortlist" &&
+            run.citations.some(
+              (c) => c.serverId === "huggingface" && c.hubMetadata,
+            )
+          )
+            savingModels = true;
+          if (retrievalAttempt) {
+            observe("failures");
+            if (activity) activity.failures++;
+          }
           status =
             !validated ||
             error instanceof ToolAccessError ||
@@ -1020,13 +1465,22 @@ export class AgentWorker {
               ? "rejected"
               : "failed";
           summary =
-            error instanceof z.ZodError || error instanceof SyntaxError
-              ? "Invalid tool arguments; no action taken."
-              : ["read_file", "write_file", "list_files"].includes(
-                    call.function.name,
-                  )
-                ? fileErrorMessage(error)
-                : (error as Error).message;
+            error instanceof z.ZodError &&
+            ["save_shortlist", "save_model_comparison"].includes(
+              call.function.name,
+            )
+              ? "Correct the shortlist arguments: " +
+                error.issues
+                  .slice(0, 4)
+                  .map((issue) => issue.path.join(".") + " " + issue.message)
+                  .join("; ")
+              : error instanceof z.ZodError || error instanceof SyntaxError
+                ? "Invalid tool arguments; no action taken."
+                : ["read_file", "write_file", "list_files"].includes(
+                      call.function.name,
+                    )
+                  ? fileErrorMessage(error)
+                  : (error as Error).message;
           output = { error: summary };
           await toolSpan?.event(
             status === "rejected" ? "security.rejected" : "tool.error",
@@ -1039,6 +1493,9 @@ export class AgentWorker {
         }
         await toolSpan?.event("tool.result", {
           tool: call.function.name,
+          initiator,
+          serverName: remote?.serverName,
+          toolName: remote?.name,
           summary,
           result: output,
           status,
@@ -1060,12 +1517,65 @@ export class AgentWorker {
           callId: call.id,
           agentId: execution?.agent.id,
           agentName: execution?.agent.name,
+          serverId: source?.id,
+          toolName: remote?.name,
+          candidateCount,
         });
         this.data.flush();
-        if (toolCount > (task.allowDelegation ? delegationLimits.tools : 20))
-          throw new Error(summary);
+        if (toolCount > maxTools) throw new Error(summary);
         return output;
       };
+      const webVerificationAttempted = () =>
+        run.steps.some(
+          (s) => s.tool === "read_web" && s.status !== "rejected",
+        ) ||
+        (!webCandidates.size &&
+          run.steps.some(
+            (s) => s.tool === "search_web" && s.status !== "rejected",
+          ));
+      const needsPaperDiscovery = () =>
+        wantsPaper &&
+        paperSearch &&
+        !run.steps.some(
+          (s) => s.serverId === "arxiv" && s.status !== "rejected",
+        ) &&
+        ![...openedModelCards(run.citations).values()].some(
+          (card) => cardPaperIds(card, run.citations).length,
+        );
+      const followUp = (
+        tool: string,
+        args: Record<string, string>,
+        initiator: "watch-refresh" | "card-reference",
+      ) =>
+        executeTool(
+          {
+            id: randomUUID(),
+            type: "function",
+            function: { name: tool, arguments: JSON.stringify(args) },
+          },
+          undefined,
+          initiator,
+        );
+      if (task.verifiedShortlist && cardTool) {
+        for (const modelId of previousModels.slice(0, 12)) {
+          await followUp(cardTool, { modelId }, "watch-refresh");
+          check();
+        }
+        if (previousModels.length)
+          messages.push({
+            role: "user",
+            content:
+              "Fresh Hub observations for the previous candidates: " +
+              JSON.stringify(
+                [...openedModelCards(run.citations)].map(([modelId, c]) => ({
+                  modelId,
+                  identityCitationId: c.id,
+                  revision: c.revision,
+                })),
+              ) +
+              ". Continue discovery for new candidates as well.",
+          });
+      }
       let reviewingSynthesis = false;
       await runNotebookAgent({
         name: "Personal research and study agent",
@@ -1075,15 +1585,142 @@ export class AgentWorker {
         signal: controller.signal,
         limitMessage: () =>
           `The agent reached its ${maxMainCalls}-call limit. Completed actions are in the history; try a smaller task.`,
-        request: (attempt) =>
-          requestModel(
+        request: (attempt) => {
+          leadTurn = attempt;
+          if (task.verifiedShortlist) {
+            const remaining = maxMainCalls - attempt + 1;
+            const unopened = [...hubLeads].filter(
+              (id) => !attemptedCards.has(id),
+            );
+            const opened = run.citations.filter(
+              (c) =>
+                c.serverId === "huggingface" && c.evidenceLevel === "full-text",
+            );
+            let required: string | undefined;
+            let instruction: string | undefined;
+            const modelIds = [...openedModelCards(run.citations).keys()];
+            const useModelSave =
+              hubComparison &&
+              modelIds.length > 0 &&
+              run.citations.some(
+                (c) => c.serverId === "huggingface" && c.hubMetadata,
+              );
+            if (
+              hubComparison &&
+              hubSearch &&
+              previousModels.length &&
+              !run.steps.some(
+                (s) => s.tool === hubSearch && s.status !== "rejected",
+              ) &&
+              remaining > 3
+            ) {
+              required = hubSearch;
+              instruction =
+                "The previous Hub models have been rechecked. Search for new qualifying model repositories that match the current task before selecting the shortlist.";
+            } else if (
+              useModelSave &&
+              needsPaperDiscovery() &&
+              remaining > 2 &&
+              (attempt >= 8 || savingModels)
+            ) {
+              required = paperSearch;
+              instruction =
+                "Search arXiv for the original papers for these exact model repositories. A thematic search result alone cannot establish a connection to a candidate: " +
+                modelIds.join(", ");
+            } else if (
+              useModelSave &&
+              wantsWeb &&
+              !webVerificationAttempted() &&
+              remaining > 2 &&
+              (attempt >= 8 || savingModels)
+            ) {
+              required = webCandidates.size ? "read_web" : "search_web";
+              instruction = webCandidates.size
+                ? "Open the user's requested original benchmark or publisher page. Prefer its maintained protocol, paper or dataset and use an exact returned URL: " +
+                  JSON.stringify([...webCandidates.keys()].slice(0, 24))
+                : "Find the original public benchmark or publisher requested by the user. Include its exact name or identifier in the query. When none is specified, search for primary evidence for one of these models: " +
+                  modelIds.join(", ");
+            } else if (
+              (remaining <= 3 ||
+                (savingModels &&
+                  (modelIds.length >= (targetSize ?? 0) ||
+                    !unopened.length))) &&
+              useModelSave
+            ) {
+              required = "save_model_comparison";
+              instruction =
+                `Finish the comparison now. Choose ${targetSize ? "exactly " + targetSize : "the requested"} relevant models and list their exact repository IDs in modelIds, separated by commas. For a full shortlist send only modelIds. If fewer qualify, briefly explain the shortfall. Choose from: ` +
+                modelIds.join(", ");
+            } else if (remaining <= 3) {
+              required = "save_shortlist";
+              instruction =
+                "Research time is over. Call save_shortlist now using only the records already opened. Copy each observed value and excerpt verbatim; use empty observations for missing dimensions or unsupported claims. " +
+                (targetSize
+                  ? `Select exactly ${targetSize} qualifying candidates, or give the evidence limitation in shortfallReason. `
+                  : "") +
+                "Available identity and evidence IDs: " +
+                run.citations
+                  .map((c) =>
+                    JSON.stringify({
+                      id: c.id,
+                      name: c.sourceName,
+                      entity: c.entityId,
+                      level: c.evidenceLevel,
+                    }),
+                  )
+                  .join(", ");
+            } else if (
+              cardTool &&
+              unopened.length &&
+              (!opened.length || modelIds.length < (targetSize ?? 0))
+            ) {
+              required = cardTool;
+              instruction =
+                "Open the most relevant original model cards from the repository IDs already discovered. Use the exact modelId and one call per candidate. Repository IDs: " +
+                JSON.stringify(unopened.slice(0, 16));
+            } else if (opened.length) {
+              instruction = `You have ${opened.length} opened model-card excerpts. Prioritize remaining relevant model cards and one original paper/benchmark read if needed. Save the available findings promptly, leaving unsupported fields missing.`;
+            }
+            return requestModel(
+              messages,
+              required
+                ? tools.filter((t) => t.function.name === required)
+                : tools,
+              undefined,
+              false,
+              required,
+              instruction,
+            );
+          }
+          return requestModel(
             messages,
             tools,
             undefined,
             reviewingSynthesis || attempt >= maxMainCalls,
-          ),
+          );
+        },
+        completed: () => (run.shortlist ? run.answer : undefined),
         accept: async (message, attempt) => {
           check();
+          if (task.verifiedShortlist) {
+            if (
+              !run.citations.length &&
+              ((retrieval.searches && !retrieval.candidates) ||
+                retrieval.failures)
+            ) {
+              completeShortlist([]);
+              return true;
+            }
+            messages.push(
+              { role: "assistant", content: message.content || "" },
+              {
+                role: "user",
+                content:
+                  "Complete the structured result by calling save_shortlist with the records you opened. Use empty observations for unsupported fields. If no records have been opened, research the candidates first.",
+              },
+            );
+            return false;
+          }
           if (!message.content?.trim())
             throw new Error(
               "The model returned no answer. Choose a chat model with function calling support.",
@@ -1215,6 +1852,17 @@ export class AgentWorker {
         },
         executeTool: (call) => executeTool(call),
       });
+      if (run.shortlist) {
+        check();
+        run.status = "completed";
+        if (task.schedule || task.repeatHours)
+          task.shortlistBaseline = advanceShortlistBaseline(
+            run.id,
+            run.shortlist,
+            task.shortlistBaseline,
+            retrieval.failures > 0,
+          );
+      }
       if (run.status === "completed") {
         check();
         for (const target of task.deliveries || []) {
@@ -1243,6 +1891,9 @@ export class AgentWorker {
           : error instanceof TypeError
             ? "Could not reach the configured provider. Check Settings."
             : (error as Error).message;
+      if (task.verifiedShortlist && task.shortlistBaseline && !run.shortlist)
+        run.shortlist = compareShortlist([], task.shortlistBaseline);
+      if (error instanceof McpPermissionError) task.pauseReason = error.message;
       if (task.status === "active") task.status = "paused";
     } finally {
       clearTimeout(timeout);
@@ -1285,6 +1936,7 @@ export function registerAgent(
   smtpFactory?: SmtpTransportFactory,
   traces?: TraceStore,
   web?: WebResearch,
+  mcp?: Pick<McpResearchRegistry, "tools" | "call">,
 ) {
   const data = new AgentStore(filename),
     connections = new AgentConnectionStore(
@@ -1300,6 +1952,7 @@ export function registerAgent(
       traces,
       web,
       new AgentFiles(data, filename ? filename + ".files" : undefined),
+      mcp,
     );
   app.locals.agent = worker;
   if (filename) worker.start();
@@ -1673,6 +2326,68 @@ export function registerAgent(
     data.flush();
     return task;
   });
+  const assertCanResume = (task: AgentTask) => {
+    worker.permitted(task);
+    if (
+      connections.value.model.mode !== "notebook" &&
+      !connections.value.model.tested
+    )
+      throw new Error("Test the saved agent model before resuming tasks.");
+    for (const target of task.deliveries || []) {
+      if (connections.target(target.channel).revision !== target.revision)
+        throw new Error("Delivery settings changed. Create a new task.");
+    }
+    if (
+      task.connection.baseUrl !== connections.runtime().baseUrl ||
+      task.connection.model !== connections.runtime().model ||
+      (task.connectionMode || "notebook") !== connections.value.model.mode
+    )
+      throw new Error(
+        "Connection changed. Create a new task with the current provider.",
+      );
+    if (
+      data.state.runs.some(
+        (r) => r.taskId === task.id && r.status === "running",
+      )
+    )
+      throw new Error("This task is already running.");
+  };
+  route("/api/agent/task/mcp-review", (body) => {
+    const input = z
+      .object({ id: z.string(), mcpSources: taskMcpGrants })
+      .strict()
+      .parse(body);
+    const task = data.state.tasks.find((t) => t.id === input.id);
+    if (
+      !task ||
+      task.status !== "paused" ||
+      !task.mcpSources?.length ||
+      !input.mcpSources.length
+    )
+      throw new Error(
+        "Review a paused research task and retain at least one research server.",
+      );
+    for (const grant of input.mcpSources) {
+      const original = task.mcpSources.find(
+        (source) => source.serverId === grant.serverId,
+      );
+      if (
+        !original ||
+        grant.toolNames.some((tool) => !original.toolNames.includes(tool))
+      )
+        throw new ToolAccessError(
+          "Review can only retain or narrow the task's existing research server and tool permissions.",
+        );
+    }
+    assertCanResume({ ...task, mcpSources: input.mcpSources });
+    task.mcpSources = input.mcpSources;
+    task.status = "active";
+    delete task.pauseReason;
+    task.manualRun = false;
+    if (task.dueAt === Number.MAX_SAFE_INTEGER) task.dueAt = Date.now();
+    data.flush();
+    return { ok: true };
+  });
   route("/api/agent/task/action", (body) => {
     const input = z
       .object({
@@ -1688,31 +2403,9 @@ export function registerAgent(
     } else {
       if (task.status === "cancelled")
         throw new Error("Cancelled tasks cannot run. Create a new task.");
-      worker.permitted(task);
-      if (
-        connections.value.model.mode !== "notebook" &&
-        !connections.value.model.tested
-      )
-        throw new Error("Test the saved agent model before resuming tasks.");
-      for (const target of task.deliveries || []) {
-        if (connections.target(target.channel).revision !== target.revision)
-          throw new Error("Delivery settings changed. Create a new task.");
-      }
-      if (
-        task.connection.baseUrl !== connections.runtime().baseUrl ||
-        task.connection.model !== connections.runtime().model ||
-        (task.connectionMode || "notebook") !== connections.value.model.mode
-      )
-        throw new Error(
-          "Connection changed. Create a new task with the current provider.",
-        );
-      if (
-        data.state.runs.some(
-          (r) => r.taskId === task.id && r.status === "running",
-        )
-      )
-        throw new Error("This task is already running.");
+      assertCanResume(task);
       task.status = "active";
+      delete task.pauseReason;
       task.manualRun = input.action === "run";
       task.dueAt =
         input.action === "run"

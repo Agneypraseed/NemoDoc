@@ -13,6 +13,8 @@ export default defineConfig({
     "learning-progress.spec.ts",
     "product-workspace.spec.ts",
     "agent-connections.spec.ts",
+    "mcp-research.spec.ts",
+    "private-assistant.spec.ts",
     "agent-orchestration.spec.ts",
     "search-connections.spec.ts",
     "research-team.spec.ts",

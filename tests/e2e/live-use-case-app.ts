@@ -111,7 +111,7 @@ export async function inspectLiveResult(
   api: string,
   taskId: string,
   title: string,
-  progressScreenshot?: string,
+  progressScreenshot?: string | { path: string; actionSuffix: string },
 ) {
   const dashboard = page.getByRole("region", { name: "Agent dashboard" });
   await expect(dashboard).toBeVisible();
@@ -144,8 +144,17 @@ export async function inspectLiveResult(
   ).toBeVisible();
   if (progressScreenshot) {
     await expect(timeline.locator(".agent-feed-live")).toBeVisible();
-    await expect(timeline.locator(".agent-feed-agent").nth(1)).toBeVisible();
-    await timeline.screenshot({ path: progressScreenshot });
+    if (typeof progressScreenshot === "string") {
+      await expect(timeline.locator(".agent-feed-agent").nth(1)).toBeVisible();
+      await timeline.screenshot({ path: progressScreenshot });
+    } else {
+      await expect(
+        timeline
+          .locator(`[data-action$="${progressScreenshot.actionSuffix}"]`)
+          .first(),
+      ).toBeVisible();
+      await timeline.screenshot({ path: progressScreenshot.path });
+    }
   }
   let run: AgentRun | undefined;
   let lastProgress = "";

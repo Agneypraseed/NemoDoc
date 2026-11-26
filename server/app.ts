@@ -21,10 +21,13 @@ import {
   MAX_CONVERSATION_PROMPT_LENGTH,
 } from "../src/conversation-prompt-types.ts";
 import { registerAgentMonitor } from "./agent-monitor.ts";
+import { registerPrivateAssistant } from "./private-assistant.ts";
 import { TraceStore } from "./trace-store.ts";
 import { WebResearch } from "./workspace/web-research.ts";
 import { ResearchModels } from "./workspace/model-routing.ts";
 import { MAX_JSON_REQUEST_BYTES } from "../src/request-limits.ts";
+import { McpResearchRegistry } from "./mcp/registry.ts";
+import { registerMcp } from "./mcp/routes.ts";
 
 export interface Config {
   apiKey: string;
@@ -69,11 +72,18 @@ export function createApp(
     readDatabaseUrl?: string;
     startWorkspaceWorker?: boolean;
     traceSpoolFile?: string;
+    mcpRegistry?: McpResearchRegistry;
   } = {},
 ) {
   const providerFetch = fetcher;
   // Chat is restricted below; vision and embeddings use separate capability models.
   const app = express();
+  const mcp =
+    options.mcpRegistry ??
+    new McpResearchRegistry(
+      options.workspaceFile ? options.workspaceFile + ".mcp.json" : undefined,
+      providerFetch,
+    );
   const webResearch = new WebResearch(
     options.workspaceFile
       ? `${options.workspaceFile}.web-connection.json`
@@ -93,6 +103,7 @@ export function createApp(
       initialConfig.apiKey,
       store.value.apiKey,
       ...webResearch.secrets(),
+      ...mcp.secrets(),
     ].filter((secret): secret is string => !!secret);
   const traceStore = new TraceStore(
     options.databaseUrl,
@@ -122,6 +133,7 @@ export function createApp(
     }
     next();
   });
+  registerPrivateAssistant(app);
   app.use(express.json({ limit: MAX_JSON_REQUEST_BYTES }));
   const agent = registerAgent(
     app,
@@ -131,7 +143,9 @@ export function createApp(
     options.smtpTransportFactory,
     traceStore,
     webResearch,
+    mcp,
   );
+  registerMcp(app, mcp);
   const researchModels = new ResearchModels(
     agent.worker.connections,
     options.workspaceFile
@@ -148,6 +162,7 @@ export function createApp(
       agent.worker.connections.value.whatsapp.apiKey,
       ...webResearch.secrets(),
       ...researchModels.secrets(),
+      ...mcp.secrets(),
     ].filter((secret): secret is string => !!secret);
   registerAgentMonitor(app, agent.worker);
   const workspace = registerWorkspace(

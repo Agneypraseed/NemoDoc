@@ -93,13 +93,15 @@ export async function delegateAgents(
     );
   if (
     input.agents.some((agent) => agent.kind === "web_researcher") &&
-    !context.task.allowWeb
+    !context.task.allowWeb &&
+    !context.task.mcpSources?.length
   )
     throw new ToolAccessError("Web research was not enabled for this task.");
   if (
     input.agents.some((agent) => agent.kind === "researcher") &&
     !context.sources.length &&
-    !context.files.length
+    !context.files.length &&
+    !context.task.mcpSources?.length
   )
     throw new ToolAccessError(
       "A notebook researcher needs a selected source or file. Use a web researcher for public web tasks.",
@@ -129,8 +131,10 @@ export async function delegateAgents(
         agent.kind === "web_researcher"
           ? ["search_web", "read_web"]
           : ["search_sources", "read_passage", "list_files", "read_file"];
-      const tools = context.tools.filter((tool) =>
-        permittedNames.includes(tool.function.name),
+      const tools = context.tools.filter(
+        (tool) =>
+          permittedNames.includes(tool.function.name) ||
+          tool.function.name.startsWith("mcp_"),
       );
       let span: TraceSpanHandle | undefined;
       try {
@@ -171,7 +175,10 @@ export async function delegateAgents(
                   JSON.stringify(context.sources) +
                   "\nSelected files: " +
                   JSON.stringify(context.files)
-                : "Use public web search and extraction only."),
+                : "Use only the public sources granted for this assignment.") +
+              (context.task.mcpSources?.length
+                ? " Research server search leads are not evidence. Read original records with the approved tools before citing them, and describe their evidence level accurately."
+                : ""),
           },
           { role: "user", content: agent.assignment },
         ];

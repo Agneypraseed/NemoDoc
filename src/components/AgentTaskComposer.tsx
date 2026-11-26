@@ -10,6 +10,8 @@ import type {
   AgentTask,
 } from "../agent-types";
 import type { PublicWebConnection } from "../web-research-types";
+import { useMcpConnections } from "./McpConnections";
+import type { McpGrant } from "../mcp-types";
 import "./agent-workspace.css";
 
 type TaskDraft = Omit<AgentTask, "id" | "status" | "connection" | "createdAt">;
@@ -29,6 +31,7 @@ export function AgentTaskComposer({
   scheduleRequest = 0,
   reuseRequest,
   onSettings,
+  onMcpSettings,
 }: {
   notebookId: string;
   active: boolean;
@@ -44,6 +47,7 @@ export function AgentTaskComposer({
   scheduleRequest?: number;
   reuseRequest?: { prompt: string };
   onSettings: () => void;
+  onMcpSettings: () => void;
 }) {
   const [prompt, setPrompt] = useState("");
   const readDefault = (role: string, fallback: string) => {
@@ -106,6 +110,20 @@ export function AgentTaskComposer({
   const sourceOptions = useRef<HTMLDetailsElement>(null);
   const [fileIds, setFileIds] = useState<string[]>([]);
   const [allowWeb, setAllowWeb] = useState(false);
+  const { servers, error: mcpError } = useMcpConnections(active);
+  const [mcpSources, setMcpSources] = useState<McpGrant[]>([]);
+  const [verifiedShortlist, setShortlist] = useState(false);
+  const [shortlistSize, setShortlistSize] = useState("");
+  const staleGrant = mcpSources.some(
+    (grant) =>
+      !servers.some(
+        (server) =>
+          server.tested &&
+          server.id === grant.serverId &&
+          server.revision === grant.revision &&
+          grant.toolNames.every((name) => server.permittedTools.includes(name)),
+      ),
+  );
   const [webRevision, setWebRevision] = useState<string>();
   const [allowFileWrites, setFileWrites] = useState(false);
   const [allowMemory, setMemory] = useState(false);
@@ -179,6 +197,10 @@ export function AgentTaskComposer({
           ? { kind: "weekdays", time: weekdayTime, timeZone }
           : undefined,
       allowWeb,
+      mcpSources: mcpSources.length ? mcpSources : undefined,
+      verifiedShortlist: verifiedShortlist || undefined,
+      shortlistSize:
+        verifiedShortlist && shortlistSize ? Number(shortlistSize) : undefined,
       webRevision: allowWeb ? webRevision : undefined,
       allowFileWrites,
       allowMemory,
@@ -290,9 +312,10 @@ export function AgentTaskComposer({
                   onChange={(e) => setWebResearcher(e.target.value)}
                   placeholder="Preferred sites, papers, dates, or questions to investigate…"
                 />
-                {!allowWeb && (
+                {!allowWeb && !mcpSources.length && (
                   <small>
-                    Enable public web access below to use this specialist.
+                    Select MCP research tools or enable public web access to use
+                    this specialist.
                   </small>
                 )}
               </label>
@@ -324,8 +347,8 @@ export function AgentTaskComposer({
         >
           <FileText size={15} /> {selectedSources.length + selectedFiles.length}{" "}
           {selectedSources.length + selectedFiles.length === 1
-            ? "source"
-            : "sources"}
+            ? "local source"
+            : "local sources"}
         </button>
         <button
           className="primary-button"
@@ -333,7 +356,11 @@ export function AgentTaskComposer({
           disabled={
             busy ||
             !prompt.trim() ||
-            (!selectedSources.length && !selectedFiles.length && !allowWeb) ||
+            staleGrant ||
+            (!selectedSources.length &&
+              !selectedFiles.length &&
+              !allowWeb &&
+              !mcpSources.length) ||
             (allowWeb && (!webReady || webRevision !== web?.revision)) ||
             !skills.some((s) => s.id === skillId)
           }
@@ -348,7 +375,7 @@ export function AgentTaskComposer({
       </div>
       {!webReady && (
         <p className="agent-composer-notice">
-          To research websites and papers,{" "}
+          For public web search,{" "}
           <button type="button" className="text-button" onClick={onSettings}>
             connect a search provider
           </button>
@@ -362,6 +389,106 @@ export function AgentTaskComposer({
         </p>
       )}
       <div className="agent-composer-settings">
+        <details className="agent-composer-options">
+          <summary>
+            <Globe size={15} /> MCP research sources
+            {mcpSources.length > 0 && ` (${mcpSources.length})`}{" "}
+            <ChevronDown size={14} />
+          </summary>
+          <p className="agent-fine">
+            Selected tools receive the agent’s research queries. Use Private
+            files for sensitive documents.
+          </p>
+          {servers
+            .filter((server) => server.tested && server.permittedTools.length)
+            .map((server) => (
+              <fieldset key={server.id}>
+                <legend>{server.name}</legend>
+                {server.permittedTools.map((name) => {
+                  const grant = mcpSources.find(
+                    (g) => g.serverId === server.id,
+                  );
+                  const checked =
+                    grant?.revision === server.revision &&
+                    grant.toolNames.includes(name);
+                  return (
+                    <label key={name} className="check-field">
+                      <input
+                        type="checkbox"
+                        checked={!!checked}
+                        onChange={(e) => {
+                          const names =
+                            grant?.revision === server.revision
+                              ? grant.toolNames
+                              : [];
+                          const toolNames = e.target.checked
+                            ? [...names, name]
+                            : names.filter((n) => n !== name);
+                          setMcpSources((current) => [
+                            ...current.filter((g) => g.serverId !== server.id),
+                            ...(toolNames.length
+                              ? [
+                                  {
+                                    serverId: server.id,
+                                    revision: server.revision,
+                                    toolNames,
+                                  },
+                                ]
+                              : []),
+                          ]);
+                        }}
+                      />
+                      {name}
+                    </label>
+                  );
+                })}
+              </fieldset>
+            ))}
+          {mcpError && <p role="alert">{mcpError}</p>}
+          {staleGrant && (
+            <p role="alert">
+              A selected connection changed.{" "}
+              <button
+                type="button"
+                className="text-button"
+                onClick={() => setMcpSources([])}
+              >
+                Clear selections
+              </button>
+            </p>
+          )}
+          <button type="button" className="text-button" onClick={onMcpSettings}>
+            Manage MCP servers
+          </button>
+          <label className="check-field">
+            <input
+              type="checkbox"
+              checked={verifiedShortlist}
+              onChange={(e) => setShortlist(e.target.checked)}
+            />
+            Save a verified comparison
+          </label>
+          {verifiedShortlist && (
+            <>
+              <label className="field-label">
+                Number of candidates
+                <input
+                  type="number"
+                  min={1}
+                  max={12}
+                  step={1}
+                  value={shortlistSize}
+                  placeholder="From your request"
+                  onChange={(e) => setShortlistSize(e.target.value)}
+                />
+              </label>
+              <p className="agent-fine">
+                Choose a repeat interval under Schedule &amp; delivery to watch
+                the shortlist for changes.
+              </p>
+            </>
+          )}
+        </details>
         <details className="agent-composer-options" ref={sourceOptions}>
           <summary>
             <FileText size={15} /> Sources & files <ChevronDown size={14} />
@@ -592,7 +719,12 @@ export function AgentTaskComposer({
           source, citation, and tool rules. The current time, permitted sources,
           tool permissions, and notebook memory are attached for each run.
         </p>
-        <pre>{agentSystemRules(allowDelegation)}</pre>
+        <pre>
+          {agentSystemRules(
+            allowDelegation,
+            verifiedShortlist ? 18 : undefined,
+          )}
+        </pre>
         {allowDelegation && (
           <>
             <h4>Required specialist instructions</h4>

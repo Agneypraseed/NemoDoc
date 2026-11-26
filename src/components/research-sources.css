@@ -1,0 +1,92 @@
+.mcp-connections {
+  display: grid;
+  gap: 12px;
+}
+.mcp-connections h3,
+.mcp-server h4 {
+  margin: 0;
+}
+.mcp-server {
+  border-block-start: 1px solid var(--border, #7775);
+  padding-block: 12px;
+  min-width: 0;
+}
+.mcp-server header {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+}
+.mcp-server header span,
+.mcp-server small {
+  font-size: 0.8em;
+}
+.mcp-server small,
+.shortlist-evidence small,
+.research-shortlist th small {
+  display: block;
+  overflow-wrap: anywhere;
+}
+.mcp-server form,
+.mcp-server fieldset {
+  display: grid;
+  gap: 8px;
+  margin-block: 8px;
+}
+.mcp-server .workflow-buttons {
+  margin-block: 8px;
+}
+.mcp-connections > button,
+.mcp-server fieldset button {
+  justify-self: start;
+}
+.agent-result:has(.research-shortlist),
+.research-shortlist,
+.shortlist-scroll {
+  min-width: 0;
+  max-width: 100%;
+}
+.shortlist-scroll {
+  overflow-x: auto;
+  max-width: 100%;
+}
+.agent-result details.shortlist-evidence {
+  border: 0;
+  margin: 0 0 4px;
+  padding: 0;
+}
+.agent-result .shortlist-evidence summary {
+  font-size: inherit;
+  overflow-wrap: anywhere;
+}
+.shortlist-missing {
+  color: var(--muted);
+}
+.research-shortlist th {
+  overflow-wrap: anywhere;
+}
+.research-shortlist table {
+  border-collapse: collapse;
+  font-size: 0.9em;
+  width: 100%;
+}
+.research-shortlist th,
+.research-shortlist td {
+  border: 1px solid var(--border, #7775);
+  padding: 8px;
+  text-align: start;
+  vertical-align: top;
+  min-width: 8rem;
+}
+.shortlist-evidence summary {
+  cursor: pointer;
+  font-weight: normal;
+}
+.shortlist-evidence blockquote {
+  margin: 8px 0;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.research-shortlist small {
+  font-weight: normal;
+}

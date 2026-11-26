@@ -1,7 +1,21 @@
 import { z } from "zod";
 import type { ResearchStage } from "./trace-types";
 import type { AgentFile } from "./agent-file-types";
+import { mcpGrantSchema, type McpEvidenceItem } from "./mcp-types";
+import type {
+  ResearchSourceActivity,
+  ShortlistCandidate,
+  VerifiedShortlist,
+} from "./shortlist-types";
 const id = z.string().min(1).max(100);
+export const taskMcpGrants = z
+  .array(mcpGrantSchema)
+  .max(8)
+  .refine(
+    (items) =>
+      new Set(items.map((item) => item.serverId)).size === items.length,
+    "Select each research server once.",
+  );
 export const memoryInput = z.object({
   id: id.optional(),
   notebookId: id,
@@ -41,6 +55,9 @@ export const taskInput = z
     allowFileWrites: z.boolean().optional(),
     allowWeb: z.boolean().optional(),
     webRevision: z.string().max(100).optional(),
+    mcpSources: taskMcpGrants.optional(),
+    verifiedShortlist: z.boolean().optional(),
+    shortlistSize: z.number().int().min(1).max(12).optional(),
     dueAt: z.number().int().nonnegative(),
     repeatHours: z
       .union([z.literal(0), z.number().int().min(24).max(168)])
@@ -81,8 +98,11 @@ export const taskInput = z
   )
   .refine(
     (task) =>
-      task.sourceIds.length > 0 || !!task.fileIds?.length || task.allowWeb,
-    "Select a source or file, or allow public web research.",
+      task.sourceIds.length > 0 ||
+      !!task.fileIds?.length ||
+      task.allowWeb ||
+      !!task.mcpSources?.length,
+    "Select a notebook source, a file, public web, or a research server.",
   );
 export type AgentMemory = z.infer<typeof memoryInput> & {
   id: string;
@@ -98,6 +118,8 @@ export type AgentTask = z.infer<typeof taskInput> & {
   connectionMode?: "notebook" | "custom";
   manualRun?: boolean;
   deliveries?: DeliveryTarget[];
+  shortlistBaseline?: { runId: string; candidates: ShortlistCandidate[] };
+  pauseReason?: string;
 };
 export interface AgentCitation {
   id: number;
@@ -105,9 +127,15 @@ export interface AgentCitation {
   sourceName: string;
   page: number;
   text: string;
-  kind?: "file" | "web";
+  kind?: "file" | "web" | "mcp";
   url?: string;
   retrievedAt?: number;
+  serverId?: string;
+  sourceUri?: string;
+  entityId?: string;
+  revision?: string;
+  evidenceLevel?: "metadata" | "abstract" | "full-text";
+  hubMetadata?: McpEvidenceItem["hubMetadata"];
 }
 export interface AgentMaterial {
   id: string;
@@ -145,6 +173,9 @@ export interface AgentRun {
     callId?: string;
     agentId?: string;
     agentName?: string;
+    serverId?: string;
+    toolName?: string;
+    candidateCount?: number;
   }[];
   files?: AgentFile[];
   toolAccess?: {
@@ -152,8 +183,11 @@ export interface AgentRun {
     fileIds: string[];
     writeFiles: boolean;
     delegation?: boolean;
+    mcpSources?: AgentTask["mcpSources"];
   };
   agents?: AgentDelegate[];
+  shortlist?: VerifiedShortlist;
+  sourceActivity?: ResearchSourceActivity[];
   modelCallLimit?: number;
   citations: AgentCitation[];
   materials: AgentMaterial[];

@@ -19,6 +19,9 @@ import { apiJSON } from "../lib/api";
 import { citationReferences } from "../lib/citations";
 import { download } from "../lib/storage";
 import { AgentConnections } from "./AgentConnections";
+import { McpConnections, ReviewMcpWatch } from "./McpConnections";
+import { PrivateFileAssistant } from "./PrivateFileAssistant";
+import { ResearchShortlist } from "./ResearchShortlist";
 import { AgentDelivery } from "./AgentDelivery";
 import { EvidenceWorkflows } from "./EvidenceWorkflows";
 import { AgentDashboard } from "./AgentDashboard";
@@ -79,6 +82,7 @@ export function AgentPanel({
     | "skills"
     | "access"
     | "connections"
+    | "private"
   >("research");
   const [inspectionTraceId, setInspectionTraceId] = useState("");
   const [scheduleRequest, setScheduleRequest] = useState(0);
@@ -323,7 +327,7 @@ export function AgentPanel({
         className="agent-subtabs agent-primary-nav"
         aria-label="Agent sections"
       >
-        {(["research", "dashboard"] as const).map((v) => (
+        {(["research", "dashboard", "private"] as const).map((v) => (
           <button
             key={v}
             className={view === v ? "active" : ""}
@@ -336,7 +340,13 @@ export function AgentPanel({
               setMessage("");
             }}
           >
-            {v === "research" ? "Research" : "Dashboard"}
+            {
+              {
+                research: "Research",
+                dashboard: "Dashboard",
+                private: "Private files",
+              }[v]
+            }
           </button>
         ))}
         <details className="agent-more-nav">
@@ -377,7 +387,13 @@ export function AgentPanel({
           {message}
         </p>
       )}
-      {view === "connections" && <AgentConnections />}
+      {view === "connections" && (
+        <>
+          <McpConnections />
+          <AgentConnections />
+        </>
+      )}
+      {view === "private" && <PrivateFileAssistant key={notebookId} />}
       {view === "dashboard" && (
         <AgentDashboard
           notebookId={notebookId}
@@ -429,6 +445,7 @@ export function AgentPanel({
           web={web}
           busy={busy}
           onSettings={onSettings}
+          onMcpSettings={() => setView("connections")}
           sourcePicker={sourcePermissions}
           onOpenSources={() => setSelected(approved.map((s) => s.id))}
           scheduleRequest={scheduleRequest}
@@ -514,6 +531,19 @@ export function AgentPanel({
                   {t.sourceIds.length === 1 ? "" : "s"}
                 </small>
                 <div className="agent-task-actions">
+                  {t.status === "paused" &&
+                    t.pauseReason &&
+                    !!t.mcpSources?.length && (
+                      <div>
+                        <p>{t.pauseReason}</p>
+                        <ReviewMcpWatch
+                          id={t.id}
+                          grants={t.mcpSources}
+                          onResume={refresh}
+                          onSettings={() => setView("connections")}
+                        />
+                      </div>
+                    )}
                   {t.status !== "cancelled" && (
                     <>
                       <button
@@ -923,6 +953,8 @@ function RunResult({
           selected file
           {run.toolAccess.fileIds.length === 1 ? "" : "s"}
           {run.toolAccess.web && " · public web"}
+          {!!run.toolAccess.mcpSources?.length &&
+            ` · ${run.toolAccess.mcpSources.length} MCP connection${run.toolAccess.mcpSources.length === 1 ? "" : "s"}`}
           {run.toolAccess.writeFiles && " · new output files"}
         </p>
       )}
@@ -935,7 +967,19 @@ function RunResult({
           run={run}
         />
       )}
-      {run.answer && (
+      {!!run.sourceActivity?.length && (
+        <ul className="agent-source-activity" aria-label="MCP source activity">
+          {run.sourceActivity.map((source) => (
+            <li key={source.serverId}>
+              {source.serverName} · {source.candidates} candidates ·{" "}
+              {source.calls} calls
+              {source.failures > 0 && ` · ${source.failures} failed`}
+            </li>
+          ))}
+        </ul>
+      )}
+      {run.shortlist && <ResearchShortlist shortlist={run.shortlist} />}
+      {run.answer && !run.shortlist && (
         <div className="markdown">
           <ReactMarkdown
             disallowedElements={["img"]}
@@ -971,19 +1015,33 @@ function RunResult({
       {run.citations
         .filter((c) => citedIds.has(c.id))
         .map((c) =>
+          c.kind === "mcp" ||
           c.kind === "web" ||
           c.kind === "file" ||
           c.sourceId.startsWith("notes:") ? (
             <details key={c.id}>
               <summary>
                 [{c.id}] {c.sourceName} ·{" "}
-                {c.kind === "web"
-                  ? "web page"
-                  : c.kind === "file"
-                    ? "local file"
-                    : `section ${c.page}`}
+                {c.kind === "mcp"
+                  ? c.evidenceLevel || "MCP source"
+                  : c.kind === "web"
+                    ? "web page"
+                    : c.kind === "file"
+                      ? "local file"
+                      : `section ${c.page}`}
               </summary>
-              {c.url && (
+              {c.kind === "mcp" && (
+                <p>
+                  {[
+                    c.sourceUri,
+                    c.revision && `Revision ${c.revision}`,
+                    c.retrievedAt && at(c.retrievedAt),
+                  ]
+                    .filter(Boolean)
+                    .join(" · ")}
+                </p>
+              )}
+              {c.url && /^https?:\/\//i.test(c.url) && (
                 <a href={c.url} target="_blank" rel="noreferrer">
                   Open cited page
                 </a>

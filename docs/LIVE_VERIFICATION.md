@@ -2,9 +2,9 @@
 
 ## Research use cases
 
-`npm run verify:research:live` builds NemoDoc and runs seven browser journeys against NVIDIA Nemotron on Nebius. Each journey starts its own loopback server and browser profile. The two web cases use the active, tested public-search connection. The remaining cases create synthetic notebook material with known source facts.
+`npm run verify:research:live` builds NemoDoc and tests the research workflows against NVIDIA Nemotron on Nebius. Each journey starts its own loopback server and browser profile. The web research cases use the active, tested public-search connection. The MCP case also connects to the public Hugging Face and arXiv services, compares three multilingual retrieval models, and checks the saved evidence. Notebook-only cases use synthetic material with known source facts.
 
-Configure `NEBIUS_API_KEY` in the ignored local `.env` or process environment, test the web connection in Agent → Connections, and install a Playwright Chromium browser. `PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH` can select an existing Chromium executable. Run from PowerShell with live calls enabled for this invocation:
+Configure `NEBIUS_API_KEY` in the ignored local `.env` or process environment, test the public web connection, and install a Playwright Chromium browser. `PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH` can select an existing Chromium executable. Pass `-- mcp-use-case-live.spec.ts` to run the model comparison, its watch, and the custom HTTPS connection check. The latter adds Microsoft Learn through Connections, runs its permitted search, and checks that an unselected tool stays inaccessible. [Microsoft Learn MCP endpoint](https://learn.microsoft.com/en-us/training/support/mcp-developer-reference)
 
 ```powershell
 $env:NEMODOC_RESEARCH_USE_CASES_LIVE = '1'

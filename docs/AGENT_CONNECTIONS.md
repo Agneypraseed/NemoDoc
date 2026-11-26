@@ -19,6 +19,41 @@ Research model profiles and routing settings serve the retained fixed-plan workf
 
 Profiles and their credentials remain in the local server settings beside the workspace file (`*.model-profiles.json`). Securely back up these settings separately from browser ZIP backups. Integrations creating fixed plans must select tested profiles and retain their configuration revisions.
 
+## Connect public research tools
+
+In **Agent → Connections → MCP servers**, test **Hugging Face** and **arXiv** to enable their research tools. For another catalog, choose **Add HTTPS server**, enter its public Streamable HTTP endpoint, and select its authentication method. For OAuth, open the authorization page, finish signing in, then return to test the connection. For a custom server, select the individual research tools and save their permissions.
+
+In **Research → MCP research sources**, select the tools for this task. For example, select `search_models`, `read_model_card`, `search_papers`, and `read_paper` to compare English and German retrieval models. The web search checkbox separately grants access to publisher or benchmark pages. MCP queries go to the selected server and retrieved text goes to the task's chosen model.
+
+Custom catalogs can return an embedded text resource or the following record format in MCP `structuredContent` or a JSON text block.
+
+```json
+{
+  "items": [
+    {
+      "title": "Atlas dataset record",
+      "uri": "urn:catalog:atlas",
+      "url": "https://catalog.example.org/atlas",
+      "excerpt": "The collection includes English and German documents.",
+      "revision": "edition-2",
+      "level": "metadata"
+    }
+  ]
+}
+```
+
+Supply a title, a stable resource URI or public HTTPS URL, and `text` or `excerpt`. Levels are `lead`, `metadata` (the default), `abstract`, and `full-text`. For an original record, use a tool name such as `read_record` or `getRecord` that identifies a read operation, and return one record. NemoDoc records the provided revision or hashes the returned text. Search results, lists and resource links provide leads for a subsequent read.
+
+Choose **Save a verified comparison** to retain candidate identities and the evidence behind individual values. Specify the count in your request or use **Number of candidates** to set an exact target of 1–12. Expand a value in the Dashboard to inspect its excerpt, revision and retrieval time. The model comparison distinguishes publisher-reported scores from external benchmark verification. Missing results stay visible.
+
+Set a repeat interval under **Schedule & delivery** to monitor the comparison. **Tasks & schedules** shows paused watches when their tool permissions change and lets you review the updated connection before resuming.
+
+## Ask about private files on this device
+
+Open **Agent → Private files** on the device running NemoDoc and Ollama. Choose an installed local Nemotron model and select the files for this question. The assistant extracts their text locally, retrieves relevant passages, and displays the cited excerpts with its answer. Closing the private view clears its session. Public MCP connections, web search, and the notebook’s hosted model are separate from this view.
+
+The picker accepts PDFs, PowerPoint `.pptx` files, Markdown, and plain text. If the model list is empty, start Ollama with a local Nemotron chat model installed and select **Find local models**. The assistant uses Ollama’s explicit `:local` model reference for private requests. [Ollama model reference handling](https://github.com/ollama/ollama/blob/main/internal/modelref/modelref.go)
+
 ## Approve notebook notes
 
 In **Agent → Research → Sources & files → Choose notebook sources**, select **Notebook notes, saved answers and annotations**, check the extracted-text consent and save permissions. You can approve notes alone or combine them with documents. Each task selects a subset of approved sources.

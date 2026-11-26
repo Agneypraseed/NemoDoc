@@ -101,6 +101,48 @@ test("activity follows specialist span ownership and separates search candidates
   assert.deepEqual(events, before);
 });
 
+test("MCP activity distinguishes a discovered item from its opened, registered evidence", () => {
+  const events = [
+    event(1, "tool.result", "search", {
+      tool: "mcp_0_search_models",
+      status: "succeeded",
+      result: {
+        items: [
+          { title: "Atlas", url: "https://example.org/atlas", evidence: false },
+          {
+            sourceName: "Unregistered text",
+            text: "untrusted",
+            evidence: true,
+          },
+        ],
+      },
+    }),
+    event(2, "tool.result", "read", {
+      tool: "mcp_1_read_model_card",
+      status: "succeeded",
+      result: {
+        items: [
+          {
+            id: 3,
+            sourceName: "Atlas card",
+            text: "License MIT",
+            evidence: true,
+          },
+        ],
+      },
+    }),
+  ];
+  const actions = buildAgentFeed(trace, events).flatMap(
+    (group) => group.actions,
+  );
+  assert.deepEqual(
+    actions.map((a) =>
+      a.sources.map((s) => [s.title, s.candidate, s.citationId]),
+    ),
+    [[["Atlas", true, undefined]], [["Atlas card", false, 3]]],
+  );
+});
+
 test("activity excludes private model content, unsafe links, drafts and unverified read results", () => {
   const events = [
     event(1, "model.request", "web", {
