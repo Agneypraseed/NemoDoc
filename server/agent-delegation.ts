@@ -229,9 +229,7 @@ export async function delegateAgents(
                 page: citation.kind ? undefined : citation.page,
               }));
             const content = normalizeCitations(
-              (message.content ?? "")
-                .replace(/<think>[\s\S]*?<\/think>/g, "")
-                .trim(),
+              (message.content ?? "").trim(),
               evidence,
             );
             const refs = citationReferences(content, evidence);

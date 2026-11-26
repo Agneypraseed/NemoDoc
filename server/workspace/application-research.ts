@@ -5,7 +5,6 @@ import {
 import { z } from "zod";
 import { runNotebookAgent } from "../agent-runner.ts";
 import { agentResponseSchema } from "../agent-response.ts";
-import { VisibleAnswerStream } from "../visible-answer.ts";
 import { chatOptions } from "../providers.ts";
 import { readSchemas, researchReadCandidates } from "./read-tools.ts";
 import { textReferences } from "./evidence.ts";
@@ -433,8 +432,7 @@ export async function executePlannedResearch(context: ResearchContext) {
           return output;
         },
         accept: async (message) => {
-          const visible = new VisibleAnswerStream();
-          const answer = visible.push(message.content ?? "") + visible.finish();
+          const answer = message.content ?? "";
           agent.stage = "validating";
           const cited = textReferences(answer, run);
           const valid =

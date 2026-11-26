@@ -23,7 +23,6 @@ import { canonical } from "./canonical.ts";
 import type { TraceStore } from "../trace-store.ts";
 import type { WebResearch } from "./web-research.ts";
 import { runTextAgent, type ChatMessage } from "../agent-runner.ts";
-import { VisibleAnswerStream } from "../visible-answer.ts";
 import { chatOptions } from "../providers.ts";
 import { ResearchModels } from "./model-routing.ts";
 import type { ModelRequestObserver } from "../model-observer.ts";
@@ -376,8 +375,7 @@ export class WorkspaceService {
                 observer,
               ),
       });
-      const visible = new VisibleAnswerStream();
-      const content = (visible.push(message.content ?? "") + visible.finish())
+      const content = (message.content ?? "")
         .trim()
         .replace(/^```(?:json)?\s*/i, "")
         .replace(/\s*```$/, "");

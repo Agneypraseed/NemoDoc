@@ -1,4 +1,5 @@
 import type { AgentRun } from "../agent-types";
+import { visibleAnswer } from "./visible-answer";
 import type { TraceDetail, TraceEvent, TraceSpan } from "../trace-types";
 
 export type FeedStatus =
@@ -43,10 +44,9 @@ const record = (value: unknown): Record<string, unknown> =>
 const text = (value: unknown, limit = 1200) =>
   typeof value === "string" ? value.slice(0, limit) : undefined;
 const findings = (value: unknown) =>
-  text(value, 32000)
-    ?.replace(/<(think|analysis|reasoning)\b[^>]*>[\s\S]*?<\/\1\s*>/gi, "")
-    .replace(/<(?:think|analysis|reasoning)\b[^>]*>[\s\S]*$/gi, "")
-    .trim();
+  typeof value === "string"
+    ? visibleAnswer(value).trim().slice(0, 32000)
+    : undefined;
 const status = (value: unknown): FeedStatus =>
   value === "failed" || value === "rejected" || value === "interrupted"
     ? value

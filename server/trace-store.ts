@@ -14,6 +14,7 @@ import {
 import path from "node:path";
 import { randomUUID } from "node:crypto";
 import { Pool } from "pg";
+import { visibleAnswer } from "../src/lib/visible-answer.ts";
 import { dashboardTraces } from "./trace-dashboard.ts";
 import type { AgentDashboardData } from "../src/agent-dashboard-types.ts";
 import type {
@@ -47,12 +48,18 @@ const privateField =
   /^(?:reasoning(?:_[a-z0-9]+)*|analysis(?:_[a-z0-9]+)*|chain_of_thought|thoughts|scratchpad)$/i;
 const credentialField =
   /(?:api.?key|access.?token|refresh.?token|password|secret|authorization|credential)/i;
-const cleanSecrets = (value: string, secrets: string[]) => {
-  let clean = value
-    .replace(
-      /<(think|analysis|reasoning)>[\s\S]*?(?:<\/\1>|$)/gi,
-      "[reasoning omitted]",
-    )
+const cleanSecrets = (
+  value: string,
+  secrets: string[],
+  assistantOutput = false,
+) => {
+  const publicText = assistantOutput
+    ? visibleAnswer(value)
+    : value.replace(
+        /<(think|analysis|reasoning)>[\s\S]*?(?:<\/\1>|$)/gi,
+        "[reasoning omitted]",
+      );
+  let clean = publicText
     .replace(/\bBearer\s+[A-Za-z0-9._~+\/-]+=*/gi, "Bearer [redacted]")
     .replace(/\b(?:sk|nvapi|nvidia)-[A-Za-z0-9_-]{12,}\b/g, "[redacted]");
   for (const secret of secrets)
@@ -60,14 +67,21 @@ const cleanSecrets = (value: string, secrets: string[]) => {
   return clean.replace(/[\u0000-\u0008\u000b-\u001f\u007f]/g, "");
 };
 
-function redacted(value: unknown, secrets: string[]): unknown {
+function redacted(value: unknown, secrets: string[], message = false): unknown {
   if (typeof value === "string") return cleanSecrets(value, secrets);
   if (Array.isArray(value)) return value.map((item) => redacted(item, secrets));
   if (value && typeof value === "object") {
     const output: Record<string, unknown> = {};
     for (const [key, child] of Object.entries(value)) {
       if (privateField.test(key) || credentialField.test(key)) continue;
-      output[key] = redacted(child, secrets);
+      if (
+        typeof child === "string" &&
+        (key === "answer" ||
+          (key === "content" &&
+            (message || (value as { role?: string }).role === "assistant")))
+      )
+        output[key] = cleanSecrets(child, secrets, true);
+      else output[key] = redacted(child, secrets, key === "message");
     }
     return output;
   }

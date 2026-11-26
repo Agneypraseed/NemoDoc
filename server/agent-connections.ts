@@ -9,6 +9,7 @@ import path from "node:path";
 import { randomUUID } from "node:crypto";
 import { z } from "zod";
 import { endpoint, isLocal, type SettingsStore } from "./settings.ts";
+import { nebiusToolSettings } from "./providers.ts";
 import type {
   AgentConnections,
   AgentChannel,
@@ -280,6 +281,7 @@ export class AgentConnectionStore {
       throw new Error("Save an API key for the agent model.");
     const url = c.baseUrl.replace(/\/$/, "") + "/chat/completions";
     const model = String((body as { model?: unknown })?.model ?? "");
+    body = nebiusToolSettings(url, body);
     if (
       new URL(c.baseUrl).hostname === "api.openai.com" &&
       body &&

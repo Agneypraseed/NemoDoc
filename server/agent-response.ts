@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { visibleAnswer } from "../src/lib/visible-answer.ts";
 
 const toolCall = z.object({
   id: z.string().min(1).max(200),
@@ -23,7 +24,7 @@ function responseSchema(calls: z.ZodType<z.infer<typeof toolCall>[]>) {
       .array(
         z.object({
           message: z.object({
-            content: z.string().max(50000).nullable().optional(),
+            content: z.string().max(50000).transform(visibleAnswer).nullish(),
             tool_calls: calls.nullish(),
           }),
         }),

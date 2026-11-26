@@ -838,9 +838,11 @@ export class AgentWorker {
           configuredModel: config.model,
         });
         check();
-        const result = (requiredTool === "save_model_comparison"
-          ? modelSaveResponseSchema
-          : responseSchema).parse(raw);
+        const result = (
+          requiredTool === "save_model_comparison"
+            ? modelSaveResponseSchema
+            : responseSchema
+        ).parse(raw);
         if (finalAnswer && result.choices[0].message.tool_calls?.length)
           throw new Error(
             "The model requested a tool after its final answer was required.",
@@ -1729,10 +1731,7 @@ export class AgentWorker {
             id: c.id,
             page: c.kind ? undefined : c.page,
           }));
-          const content = normalizeCitations(
-            message.content.replace(/<think>[\s\S]*?<\/think>/g, "").trim(),
-            evidence,
-          );
+          const content = normalizeCitations(message.content.trim(), evidence);
           if (!content)
             throw new Error(
               "The model returned reasoning without a final answer.",

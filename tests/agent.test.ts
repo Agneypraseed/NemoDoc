@@ -96,7 +96,8 @@ test("personal agent executes real tools, scopes memory, validates citations and
         }),
       );
     return reply({
-      content: "I saved your guide and study plan. [1]",
+      content:
+        "Internal planning from this provider mentions [999].\n</think>\nI saved your guide and study plan. [1]",
       tool_calls: null,
     });
   }) as typeof fetch);
@@ -105,6 +106,7 @@ test("personal agent executes real tools, scopes memory, validates citations and
   assert.equal(run.status, "completed");
   assert.equal(task.status, "done");
   assert.equal(run.calls, 4);
+  assert.equal(run.answer, "I saved your guide and study plan. [1]");
   assert.equal(data.state.plans[0].text, "Review attention tomorrow.");
   assert.equal(run.materials.length, 1);
   assert.deepEqual(run.sent.memoryIds, ["goal"]);
@@ -124,9 +126,9 @@ test("a single researcher reserves its final call for a cited answer after retri
     const body = JSON.parse(String(init?.body));
     count++;
     if (count === 7) return reply({ content: "Attention is finite." });
-    if (body.tool_choice === "none") {
+    if (!("tools" in body)) {
       assert.equal(count, 8);
-      assert.deepEqual(body.tools, []);
+      assert.ok(!("tool_choice" in body));
       assert.ok(
         body.messages.some((m: { content: string }) =>
           m.content?.includes(

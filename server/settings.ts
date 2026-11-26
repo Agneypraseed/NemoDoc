@@ -9,7 +9,11 @@ import {
 import path from "node:path";
 import type { Config } from "./app.ts";
 import type { ConnectionSettings } from "../src/types.ts";
-import { credentialAllowed, providerKind } from "./providers.ts";
+import {
+  credentialAllowed,
+  nebiusToolSettings,
+  providerKind,
+} from "./providers.ts";
 import { isNemotron, requireNemotron } from "../src/lib/model-policy.ts";
 import type { ModelRequestObserver } from "./model-observer.ts";
 import { notifyModelObserver } from "./model-observer.ts";
@@ -174,6 +178,7 @@ export async function providerJSON(
         ? "Set an image-capable vision model in Settings → OCR & images. The chat model is text-only."
         : "Set an embedding or reranking model in Settings before using semantic search.",
     );
+  if (capability === "chat") body = nebiusToolSettings(url, body);
   let response: Response;
   await notifyModelObserver(() =>
     observer?.onRequest?.({

@@ -10,13 +10,57 @@ import {
   AgentConnectionStore,
   connectionInput,
 } from "../server/agent-connections.ts";
-import { SettingsStore } from "../server/settings.ts";
+import { SettingsStore, providerJSON } from "../server/settings.ts";
 
 const config = {
   apiKey: "notebook-secret",
   baseUrl: "https://api.tokenfactory.nebius.com/v1",
   model: "nvidia/test-nemotron",
 };
+test("Nebius final reviews omit empty tool settings and preserve active tool grants", async () => {
+  const settings = new SettingsStore(config);
+  const store = new AgentConnectionStore(settings);
+  const available = [{ type: "function", function: { name: "read_page" } }];
+  for (const tools of [[], available]) {
+    const body = {
+      model: config.model,
+      tools,
+      tool_choice: tools.length ? "auto" : "none",
+    };
+    const original = structuredClone(body);
+    let observed: unknown;
+    const transport: typeof fetch = async (_url, init) => {
+      const sent = JSON.parse(String(init?.body));
+      if (tools.length) {
+        assert.deepEqual(sent.tools, available);
+        assert.equal(sent.tool_choice, "auto");
+      } else {
+        assert.ok(!("tools" in sent));
+        assert.ok(!("tool_choice" in sent));
+      }
+      assert.deepEqual(sent, observed);
+      return Response.json({ choices: [{ message: { content: "ok" } }] });
+    };
+    const observer = {
+      onRequest: (request: { body: unknown }) => {
+        observed = request.body;
+      },
+    };
+    await store.modelJSON(transport, body, undefined, observer);
+    observed = undefined;
+    await providerJSON(
+      transport,
+      config.baseUrl + "/chat/completions",
+      body,
+      settings.value,
+      undefined,
+      "chat",
+      observer,
+    );
+    assert.deepEqual(body, original);
+  }
+});
+
 test("OpenAI GPT-5 agent requests use completion token limits without changing other providers", async () => {
   const store = new AgentConnectionStore(new SettingsStore(config));
   for (const [baseUrl, modelName, expectedField] of [

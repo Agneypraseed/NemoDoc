@@ -3,7 +3,6 @@ import { runNotebookAgent } from "../agent-runner.ts";
 import { z } from "zod";
 import { executeReadTool, readSchemas } from "./read-tools.ts";
 import { agentResponseSchema } from "../agent-response.ts";
-import { VisibleAnswerStream } from "../visible-answer.ts";
 import { DeliveryRejected } from "../agent-connections.ts";
 import {
   proposeSchema,
@@ -473,8 +472,7 @@ export class WorkspaceWorker {
             );
             return false;
           }
-          const visible = new VisibleAnswerStream();
-          const answer = visible.push(message.content ?? "") + visible.finish();
+          const answer = message.content ?? "";
           const citationSpan = await trace?.span(
             "Citation validation",
             "validation",

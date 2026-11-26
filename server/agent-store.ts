@@ -1,12 +1,41 @@
 import {
+  closeSync,
   existsSync,
+  openSync,
   readFileSync,
   mkdirSync,
+  unlinkSync,
   writeFileSync,
   renameSync,
 } from "node:fs";
+import { randomUUID } from "node:crypto";
+import { platform } from "node:os";
 import path from "node:path";
 import type { AgentState, RuntimeReceipt } from "../src/agent-types.ts";
+
+const renameDelaysMs = [10, 20, 40];
+const renameWait = new Int32Array(
+  new SharedArrayBuffer(Int32Array.BYTES_PER_ELEMENT),
+);
+
+function replaceStateFile(staged: string, destination: string) {
+  for (let attempt = 0; ; attempt++) {
+    try {
+      renameSync(staged, destination);
+      return;
+    } catch (error) {
+      const code = (error as NodeJS.ErrnoException).code;
+      if (
+        platform() !== "win32" ||
+        (code !== "EPERM" && code !== "EBUSY") ||
+        attempt >= renameDelaysMs.length
+      )
+        throw error;
+      // A reader can briefly lock the destination on Windows. flush() must finish synchronously.
+      Atomics.wait(renameWait, 0, 0, renameDelaysMs[attempt]);
+    }
+  }
+}
 
 export const defaultSkills = [
   {
@@ -113,11 +142,26 @@ export class AgentStore {
   }
   flush() {
     if (!this.filename) return;
-    mkdirSync(path.dirname(this.filename), { recursive: true });
-    writeFileSync(this.filename + ".tmp", JSON.stringify(this.state), {
-      mode: 0o600,
-    });
-    renameSync(this.filename + ".tmp", this.filename);
+    const json = JSON.stringify(this.state);
+    const directory = path.dirname(this.filename);
+    mkdirSync(directory, { recursive: true });
+    const staged = path.join(directory, `.agent-${randomUUID()}.tmp`);
+    const fd = openSync(staged, "wx", 0o600);
+    try {
+      try {
+        writeFileSync(fd, json);
+      } finally {
+        closeSync(fd);
+      }
+      replaceStateFile(staged, this.filename);
+    } catch (error) {
+      try {
+        unlinkSync(staged);
+      } catch {
+        // Preserve the save error if the OS also blocks temporary file cleanup.
+      }
+      throw error;
+    }
   }
   receipt(receipt: RuntimeReceipt) {
     this.state.receipts.unshift(receipt);
