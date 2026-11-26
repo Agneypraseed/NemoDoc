@@ -175,6 +175,7 @@ export async function delegateAgents(
           },
           { role: "user", content: agent.assignment },
         ];
+        let correctingCitations = false;
         await runNotebookAgent({
           name: agent.name,
           roleInstructions: agent.instructions,
@@ -188,10 +189,10 @@ export async function delegateAgents(
               messages,
               tools,
               execution,
-              attempt >= delegationLimits.calls,
+              correctingCitations || attempt >= delegationLimits.calls,
             ),
           executeTool: (call) => context.executeTool(call, execution),
-          accept: async (message) => {
+          accept: async (message, attempt) => {
             context.check();
             if (
               !agent.citationIds.length &&
@@ -237,6 +238,31 @@ export async function delegateAgents(
               citationIds: refs,
               knownCitationIds: agent.citationIds,
             });
+            if (
+              content &&
+              evidence.length &&
+              !refs.length &&
+              !correctingCitations &&
+              attempt < delegationLimits.calls
+            ) {
+              correctingCitations = true;
+              const labels = evidence.map(({ id, page }) =>
+                page === undefined ? `[${id}]` : `[${id}] (page ${page})`,
+              );
+              messages.push(
+                { role: "assistant", content },
+                {
+                  role: "user",
+                  content:
+                    "Your findings contain no numeric evidence citations. Revise the findings using only your own tool results. " +
+                    "Place the matching bracketed ID beside each supported claim and remove unsupported claims. " +
+                    "The IDs you retrieved are " +
+                    labels.join(", ") +
+                    ".",
+                },
+              );
+              return false;
+            }
             if (!valid)
               throw new Error(
                 "The specialist did not return an answer supported by evidence it retrieved.",

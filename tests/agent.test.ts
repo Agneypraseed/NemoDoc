@@ -118,6 +118,35 @@ test("personal agent executes real tools, scopes memory, validates citations and
   assert.equal(data.state.receipts[0].model, config.model);
 });
 
+test("a single researcher reserves its final call for a cited answer after retrieving evidence", async () => {
+  let count = 0;
+  const { data, worker } = setup(async (_url, init) => {
+    const body = JSON.parse(String(init?.body));
+    count++;
+    if (count === 7) return reply({ content: "Attention is finite." });
+    if (body.tool_choice === "none") {
+      assert.equal(count, 8);
+      assert.deepEqual(body.tools, []);
+      assert.ok(
+        body.messages.some((m: { content: string }) =>
+          m.content?.includes(
+            "Revise your final answer with numeric citation IDs",
+          ),
+        ),
+      );
+      return reply({ content: "Attention is finite. [1]" });
+    }
+    return reply(
+      calls("search_sources", { query: "attention" }, "search-" + count),
+    );
+  });
+  await worker.tick(100);
+  const run = data.state.runs[0];
+  assert.equal(run.status, "completed", run.error);
+  assert.equal(run.answer, "Attention is finite. [1]");
+  assert.equal(run.calls, 8);
+});
+
 test("unauthorized tool and forged source/citations cannot mutate state and loop is bounded", async () => {
   let count = 0;
   const { data, worker, task } = setup((async () => {

@@ -521,44 +521,113 @@ test("delegation enforces the four-specialist cap across separate batches", asyn
   );
 });
 
-test("fabricated specialist citations are rejected and cannot be returned as a successful answer", async () => {
-  let parentCalls = 0;
+test("a specialist can correct uncited findings once using its own retrieved IDs", async () => {
+  let mainCalls = 0;
+  let specialistCalls = 0;
   const { data, worker } = fixture((async (_url, init) => {
     const body = JSON.parse(String(init?.body));
-    const output = lastOutput(body);
-    if (body.messages[0].content.includes("You are Unreliable researcher"))
-      return reply(
-        output
-          ? { content: "Unsupported findings [999]." }
-          : call("read_passage", { sourceId: "allowed", page: 1 }),
+    if (body.messages[0].content.includes("You are Evidence reviewer")) {
+      specialistCalls++;
+      if (specialistCalls === 1)
+        return reply(call("read_passage", { sourceId: "allowed", page: 1 }));
+      if (specialistCalls === 2)
+        return reply({
+          content: "Attention uses weighted values (Lecture.pdf, page 1).",
+        });
+      assert.equal(body.tool_choice, "none");
+      const correction = body.messages.find(
+        (m: any) => m.role === "user" && m.content.includes("[2] (page 1)"),
       );
-    parentCalls++;
-    if (parentCalls === 1)
+      assert.ok(
+        correction,
+        "the correction identifies this specialist's evidence",
+      );
+      assert.doesNotMatch(correction.content, /\[1\]/);
+      assert.ok(
+        body.messages.some(
+          (m: any) =>
+            m.role === "assistant" &&
+            m.content?.includes("Lecture.pdf, page 1"),
+        ),
+      );
+      return reply({ content: "Attention uses weighted values [2]." });
+    }
+    mainCalls++;
+    if (mainCalls === 1)
+      return reply(call("read_passage", { sourceId: "allowed", page: 2 }));
+    if (mainCalls === 2)
       return reply(
         call("delegate_agents", {
           agents: [
             {
-              name: "Unreliable researcher",
+              name: "Evidence reviewer",
               kind: "researcher",
-              instructions: "Read the lecture.",
+              instructions: "Review the first lecture page.",
             },
           ],
         }),
       );
-    if (parentCalls === 2) {
-      assert.equal(output.agents[0].status, "failed");
-      assert.equal(output.agents[0].answer, undefined);
-      return reply(call("read_passage", { sourceId: "allowed", page: 1 }));
-    }
-    return reply({ content: "The lecture explains weighted values [1]." });
+    assert.equal(lastOutput(body).agents[0].status, "completed");
+    return reply({ content: "Attention uses weighted values [2]." });
   }) as typeof fetch);
+  data.state.sources[0].pages.push(
+    "The second lecture page contains a separate question.",
+  );
   await worker.tick(100);
   const run = data.state.runs[0];
   assert.equal(run.status, "completed", run.error);
-  assert.equal(run.agents?.[0].status, "failed");
-  assert.equal(run.agents?.[0].answer, undefined);
-  assert.match(run.agents![0].error!, /supported by evidence/);
+  assert.equal(specialistCalls, 3);
+  assert.equal(run.agents?.[0].answer, "Attention uses weighted values [2].");
+  assert.deepEqual(run.agents?.[0].citationIds, [2]);
 });
+
+for (const [problem, draft, maxCalls] of [
+  ["a fabricated ID", "Unsupported findings [999].", 2],
+  ["a mismatched page", "Unsupported findings [1, p. 2].", 2],
+  ["an uncited correction", "Uncited findings from Lecture.pdf, page 1.", 3],
+] as const)
+  test(`a specialist with ${problem} cannot return a successful answer`, async () => {
+    let parentCalls = 0;
+    let specialistCalls = 0;
+    const { data, worker } = fixture((async (_url, init) => {
+      const body = JSON.parse(String(init?.body));
+      const output = lastOutput(body);
+      if (body.messages[0].content.includes("You are Unreliable researcher")) {
+        specialistCalls++;
+        return reply(
+          output
+            ? { content: draft }
+            : call("read_passage", { sourceId: "allowed", page: 1 }),
+        );
+      }
+      parentCalls++;
+      if (parentCalls === 1)
+        return reply(
+          call("delegate_agents", {
+            agents: [
+              {
+                name: "Unreliable researcher",
+                kind: "researcher",
+                instructions: "Read the lecture.",
+              },
+            ],
+          }),
+        );
+      if (parentCalls === 2) {
+        assert.equal(output.agents[0].status, "failed");
+        assert.equal(output.agents[0].answer, undefined);
+        return reply(call("read_passage", { sourceId: "allowed", page: 1 }));
+      }
+      return reply({ content: "The lecture explains weighted values [1]." });
+    }) as typeof fetch);
+    await worker.tick(100);
+    const run = data.state.runs[0];
+    assert.equal(run.status, "completed", run.error);
+    assert.equal(run.agents?.[0].status, "failed");
+    assert.equal(run.agents?.[0].answer, undefined);
+    assert.match(run.agents![0].error!, /supported by evidence/);
+    assert.equal(specialistCalls, maxCalls);
+  });
 
 test("reloading a running task records its specialists as interrupted without replay", async () => {
   const directory = mkdtempSync(

@@ -45,12 +45,16 @@ export function AgentActivityFeed({
   run,
   active,
   showExport = true,
+  onDetail,
+  onEventPage,
 }: {
   notebookId: string;
   traceId?: string;
   run?: AgentRun;
   active?: boolean;
   showExport?: boolean;
+  onDetail?: (detail: TraceDetail) => void;
+  onEventPage?: (page: TraceEventPage) => void;
 }) {
   const [detail, setDetail] = useState<TraceDetail>();
   const [events, setEvents] = useState<TraceEvent[]>([]);
@@ -85,6 +89,7 @@ export function AgentActivityFeed({
           throw new Error("The activity log does not belong to this notebook.");
         if (controller.signal.aborted) return;
         setDetail(snapshot);
+        onDetail?.(snapshot);
         poll =
           activeRef.current === true ||
           ["running", "queued"].includes(snapshot.status);
@@ -107,7 +112,9 @@ export function AgentActivityFeed({
               "The activity log could not advance. Try refreshing it.",
             );
           cursor = Math.max(cursor, page.nextCursor);
-          setEvents([...saved.values()]);
+          const events = [...saved.values()];
+          setEvents(events);
+          onEventPage?.({ ...page, events });
           if (!page.hasMore) break;
           if (saved.size >= 50000)
             throw new Error(
@@ -129,7 +136,7 @@ export function AgentActivityFeed({
       controller.abort();
       if (timer) clearTimeout(timer);
     };
-  }, [notebookId, traceId, revision]);
+  }, [notebookId, traceId, revision, onDetail, onEventPage]);
 
   const currentDetail =
     detail?.notebookId === notebookId && detail.traceId === traceId

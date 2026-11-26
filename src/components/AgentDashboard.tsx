@@ -1,4 +1,11 @@
-import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import {
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type ReactNode,
+} from "react";
 import { ArrowUpRight, RefreshCw, X, Download } from "lucide-react";
 import { apiJSON } from "../lib/api";
 import { download } from "../lib/storage";
@@ -447,7 +454,10 @@ export function AgentDashboard({
               <TraceInspection
                 key={selected.traceId}
                 notebookId={notebookId}
-                trace={selected}
+                trace={
+                  data.traces.find((t) => t.traceId === selected.traceId) ??
+                  selected
+                }
                 onClose={() => setSelected(undefined)}
                 onResearch={onResearch}
               />
@@ -714,31 +724,23 @@ function TraceInspection({
 }) {
   const [detail, setDetail] = useState<TraceDetail>(),
     [page, setPage] = useState<TraceEventPage>(),
+    [visibleEvents, setVisibleEvents] = useState(100),
     [error, setError] = useState(""),
     [busy, setBusy] = useState(false);
   const heading = useRef<HTMLHeadingElement>(null);
-  const root = `/api/agent/workspace/${encodeURIComponent(notebookId)}/traces/${trace.traceId}`;
+  const root = `/api/agent/workspace/${encodeURIComponent(notebookId)}/traces/${encodeURIComponent(trace.traceId)}`;
+  const acceptEventPage = useCallback((snapshot: TraceEventPage) => {
+    // A manual page can extend past the activity feed's automatic read limit.
+    setPage((current) =>
+      current && current.nextCursor > snapshot.nextCursor ? current : snapshot,
+    );
+  }, []);
   useEffect(() => {
-    const controller = new AbortController();
     heading.current?.focus({ preventScroll: true });
     heading.current?.scrollIntoView({ block: "nearest" });
-    void Promise.all([
-      apiJSON<TraceDetail>(root, undefined, controller.signal),
-      apiJSON<TraceEventPage>(
-        `${root}/events?limit=100`,
-        undefined,
-        controller.signal,
-      ),
-    ])
-      .then(([d, p]) => {
-        setDetail(d);
-        setPage(p);
-      })
-      .catch((e) => {
-        if (!controller.signal.aborted) setError(e.message);
-      });
-    return () => controller.abort();
   }, [root]);
+  const shown = page?.events.slice(0, visibleEvents) ?? [];
+  const more = !!page && (page.hasMore || shown.length < page.events.length);
   return (
     <section
       className="dashboard-surface dashboard-inspection"
@@ -794,11 +796,12 @@ function TraceInspection({
           <ArrowUpRight size={15} />
         </button>
       </div>
-      {!detail && !error && <p role="status">Loading activity…</p>}
       <AgentActivityFeed
         notebookId={notebookId}
         traceId={trace.traceId}
         showExport={false}
+        onDetail={setDetail}
+        onEventPage={acceptEventPage}
       />
       <details className="dashboard-technical-trace">
         <summary>Technical trace</summary>
@@ -818,10 +821,10 @@ function TraceInspection({
         {page && (
           <details>
             <summary>
-              Recorded events · {page.events.length}
-              {page.hasMore ? "+" : ""}
+              Recorded events · {shown.length}
+              {more ? "+" : ""}
             </summary>
-            {page.events.map((event) => (
+            {shown.map((event) => (
               <details key={event.eventId}>
                 <summary>
                   {event.sequence} · {event.type} ·{" "}
@@ -830,20 +833,25 @@ function TraceInspection({
                 <pre>{JSON.stringify(event.payload, null, 2)}</pre>
               </details>
             ))}
-            {page.hasMore && (
+            {more && (
               <button
                 className="text-button"
                 disabled={busy}
                 onClick={async () => {
+                  if (visibleEvents < page.events.length) {
+                    setVisibleEvents((count) => count + 100);
+                    return;
+                  }
                   setBusy(true);
                   try {
                     const next = await apiJSON<TraceEventPage>(
                       `${root}/events?after=${page.nextCursor}&limit=100`,
                     );
-                    setPage({
+                    acceptEventPage({
                       ...next,
                       events: [...page.events, ...next.events],
                     });
+                    setVisibleEvents((count) => count + 100);
                   } catch (e) {
                     setError((e as Error).message);
                   } finally {

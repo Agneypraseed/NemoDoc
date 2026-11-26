@@ -109,7 +109,7 @@ const descriptions: Record<keyof typeof toolSchemas, string> = {
   read_passage:
     "Read the first 6000 characters of one authorized page. Returns a citation ID.",
   save_study_material:
-    "Save one guide, flashcard deck or quiz using citation IDs returned by search/read. Combine the requested topics into one material. Flashcards and quizzes require at least three items per save. Guide content must cite [IDs]. Quiz items need choices and correct index. After a successful save, continue to the next requested action instead of saving the same kind again.",
+    "Use only when the task or selected skill asks for a saved study guide, flashcard deck or quiz. A research report is returned directly as your final answer. Combine requested practice topics into one material. Cite each factual paragraph of a guide with [IDs] from source tools. Decks and quizzes need at least three cited items; quiz items need choices and a correct index. After a successful save, continue with the remaining request.",
   update_plan:
     "Replace the local study plan for this notebook. Include dated next steps and reflect goals, deadlines and progress.",
   remember_progress:
@@ -303,6 +303,7 @@ export class AgentWorker {
   private async execute(task: AgentTask, now: number) {
     const state = this.data.state;
     const wasManual = task.manualRun;
+    const maxMainCalls = task.allowDelegation ? delegationLimits.mainCalls : 8;
     const run: AgentRun = {
       id: randomUUID(),
       traceId: "",
@@ -326,7 +327,9 @@ export class AgentWorker {
         agentInstructions: task.agentInstructions,
       },
       agents: [],
-      modelCallLimit: task.allowDelegation ? delegationLimits.totalCalls : 8,
+      modelCallLimit: task.allowDelegation
+        ? delegationLimits.totalCalls
+        : maxMainCalls,
       calls: 0,
       files: [],
       toolAccess: {
@@ -788,7 +791,7 @@ export class AgentWorker {
               throw new Error(
                 "This page is unavailable or outside the approved sources.",
               );
-            output = addCitation(
+            const citation = addCitation(
               {
                 sourceId: s.id,
                 sourceName: s.name,
@@ -797,6 +800,7 @@ export class AgentWorker {
               },
               execution,
             );
+            output = { ...citation, totalPages: s.pages.length };
             summary = `Read ${s.name}, page ${args.page} (up to 6000 characters)`;
           } else if (name === "list_files") {
             output = this.files.approved(task, run);
@@ -1055,17 +1059,12 @@ export class AgentWorker {
         name: "Personal research and study agent",
         messages,
         tools,
-        maxCalls: task.allowDelegation ? delegationLimits.mainCalls : 8,
+        maxCalls: maxMainCalls,
         signal: controller.signal,
         limitMessage: () =>
-          `The agent reached its ${task.allowDelegation ? delegationLimits.mainCalls : 8}-call limit. Completed actions are in the history; try a smaller task.`,
+          `The agent reached its ${maxMainCalls}-call limit. Completed actions are in the history; try a smaller task.`,
         request: (attempt) =>
-          requestModel(
-            messages,
-            tools,
-            undefined,
-            !!task.allowDelegation && attempt >= delegationLimits.mainCalls,
-          ),
+          requestModel(messages, tools, undefined, attempt >= maxMainCalls),
         accept: async (message) => {
           check();
           if (!message.content?.trim())
