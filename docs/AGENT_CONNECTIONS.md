@@ -46,6 +46,14 @@ Supply a title, a stable resource URI or public HTTPS URL, and `text` or `excerp
 
 Choose **Save a verified comparison** to retain candidate identities and the evidence behind individual values. Specify the count in your request or use **Number of candidates** to set an exact target of 1–12. Expand a value in the Dashboard to inspect its excerpt, revision and retrieval time. The model comparison distinguishes publisher-reported scores from external benchmark verification. Missing results stay visible.
 
+## Read a report and inspect its trace
+
+In **Agent → Dashboard → Recent work**, choose **Inspect** on a completed run. **Preview** shows the formatted report. Select a numbered citation to read the captured passage, follow its source link, and check its revision when the source provided one. The **Cited evidence** section collects the passages used in the report and its specialist findings.
+
+**Markdown** shows the text used by **Download report** and **Save to Notes**, including the evidence appendix. **View trace** jumps to the activity timeline. Expand an agent’s earlier actions or an individual source read to see how it reached the result.
+
+Choose **Open .md** to preview a saved or reviewed report from your device. You can switch between its formatted text and Markdown. The browser reads the file locally. **Close file** returns to the original agent report.
+
 Set a repeat interval under **Schedule & delivery** to monitor the comparison. **Tasks & schedules** shows paused watches when their tool permissions change and lets you review the updated connection before resuming.
 
 ## Ask about private files on this device

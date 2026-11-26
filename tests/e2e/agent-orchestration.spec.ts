@@ -8,6 +8,196 @@ import { createApp } from "../../server/app.ts";
 import { TraceStore } from "../../server/trace-store.ts";
 import type { AgentRun } from "../../src/agent-types.ts";
 import { citationIssues } from "../../src/lib/citations.ts";
+import type { TraceEvent } from "../../src/trace-types.ts";
+
+test("long trace actions, source excerpts and clipboard stay usable with the keyboard in both themes", async ({
+  page,
+}, testInfo) => {
+  test.setTimeout(90_000);
+  const notebookId = "welcome";
+  const traceId = "field-observations";
+  const now = Date.now();
+  const trace = {
+    notebookId,
+    traceId,
+    name: "Field observations",
+    status: "completed",
+    createdAt: now,
+  };
+  const longQuery =
+    "Find original observations of the water table in the northern orchard. "
+      .repeat(4)
+      .trim();
+  const excerpt = "The north plot recorded four millimetres of rain.";
+  const candidates = Array.from({ length: 5 }, (_, i) => ({
+    title: `Orchard record ${i + 1}`,
+    url: `https://example.org/orchard/${i + 1}`,
+    snippet: excerpt,
+  }));
+  const events: TraceEvent[] = [];
+  const emit = (
+    spanId: string,
+    type: string,
+    payload: Record<string, unknown>,
+  ) => {
+    const sequence = events.length + 1;
+    events.push({
+      notebookId,
+      traceId,
+      sequence,
+      eventId: String(sequence),
+      spanId,
+      at: now + sequence,
+      type,
+      payload,
+    });
+  };
+  for (let i = 0; i < 15; i++) {
+    emit(String(i), "tool.call", {
+      tool: "search_web",
+      arguments: { query: i === 14 ? longQuery : `survey ${i}` },
+    });
+    emit(String(i), "tool.result", {
+      tool: "search_web",
+      status: "succeeded",
+      summary: "Search complete.",
+      result: { candidates },
+    });
+  }
+  emit("inference", "model.response", {
+    response: { reasoning: "Unreleased model reasoning" },
+  });
+  await page.route("**/api/agent/workspace/welcome/dashboard?*", (route) =>
+    route.fulfill({
+      json: {
+        notebookId,
+        since: now - 86400000,
+        until: now,
+        generatedAt: now,
+        persistence: "degraded",
+        traces: [
+          {
+            ...trace,
+            kind: "task",
+            toolCalls: 15,
+            models: [],
+            citationChecksPassed: 0,
+            citationChecksFailed: 0,
+          },
+        ],
+      },
+    }),
+  );
+  await page.route(`**/traces/${traceId}`, (route) =>
+    route.fulfill({
+      json: {
+        ...trace,
+        runner: "personal_agent",
+        spans: [],
+        metadata: {},
+        persistence: "degraded",
+      },
+    }),
+  );
+  await page.route(`**/traces/${traceId}/events?*`, (route) => {
+    const after = Number(
+      new URL(route.request().url()).searchParams.get("after"),
+    );
+    return route.fulfill({
+      json: {
+        events: events.filter((event) => event.sequence > after),
+        nextCursor: events.length,
+        hasMore: false,
+        persistence: "degraded",
+      },
+    });
+  });
+  await page.addInitScript(() => {
+    // Isolate the clipboard from the host desktop during this fixture.
+    let value = "";
+    Object.defineProperty(navigator, "clipboard", {
+      value: {
+        writeText: async (text: string) => {
+          value = text;
+        },
+        readText: async () => value,
+      },
+    });
+  });
+  await page.emulateMedia({ colorScheme: "light", reducedMotion: "reduce" });
+  await page.goto("/app");
+  await page.getByRole("button", { name: "Agent", exact: true }).click();
+  await page
+    .getByRole("button", { name: "Expand Agent to full screen", exact: true })
+    .click();
+  await page.getByRole("button", { name: "Dashboard", exact: true }).click();
+  await page
+    .getByRole("button", { name: "Inspect Field observations" })
+    .click();
+  const timeline = page.getByRole("region", { name: "Agent work timeline" });
+  const actions = timeline.locator("[data-action=search_web]");
+  await expect(actions).toHaveCount(12);
+  await timeline
+    .getByRole("button", { name: "Show 3 earlier actions" })
+    .press("Enter");
+  await expect(actions).toHaveCount(15);
+  const latest = actions.last();
+  await latest.locator("summary").first().press("Enter");
+  await expect(latest.getByText(longQuery, { exact: true })).toHaveCount(0);
+  await latest
+    .locator("summary")
+    .filter({ hasText: "Full query" })
+    .press("Space");
+  await expect(latest.getByText(longQuery, { exact: true })).toBeVisible();
+  await expect(
+    latest.getByRole("link", { name: "Orchard record 5" }),
+  ).toHaveCount(0);
+  await latest.getByText("2 more sources", { exact: true }).press("Enter");
+  await expect(
+    latest.getByRole("link", { name: "Orchard record 5" }),
+  ).toBeVisible();
+  await latest
+    .getByText("Search excerpt", { exact: true })
+    .first()
+    .press("Enter");
+  await latest.getByRole("button", { name: "Copy excerpt" }).press("Enter");
+  await expect(latest.getByRole("status")).toHaveText("Copied.");
+  expect(await page.evaluate(() => navigator.clipboard.readText())).toBe(
+    excerpt,
+  );
+  await expect(timeline).not.toContainText("Unreleased model reasoning");
+  await expect(timeline.locator(".agent-feed-chevron").first()).toHaveCSS(
+    "transition-duration",
+    "0s",
+  );
+  const lightSurface = await timeline.evaluate(
+    (el) => getComputedStyle(el).backgroundColor,
+  );
+  await timeline
+    .getByRole("heading", { name: "Activity" })
+    .evaluate((heading) =>
+      heading.scrollIntoView({ block: "center", behavior: "instant" }),
+    );
+  await page.screenshot({
+    path: testInfo.outputPath("timeline-light.png"),
+  });
+  await page.emulateMedia({ colorScheme: "dark", reducedMotion: "reduce" });
+  await expect(page.locator("html")).toHaveAttribute("data-theme", "dark");
+  await expect(timeline).not.toHaveCSS("background-color", lightSurface);
+  await page.setViewportSize({ width: 390, height: 844 });
+  await expect(latest.locator("time")).toBeVisible();
+  expect(
+    await timeline.evaluate((el) => el.scrollWidth <= el.clientWidth + 1),
+  ).toBe(true);
+  await latest
+    .getByRole("button", { name: "Copy excerpt" })
+    .evaluate((button) =>
+      button.scrollIntoView({ block: "center", behavior: "instant" }),
+    );
+  await page.screenshot({
+    path: testInfo.outputPath("timeline-dark-mobile.png"),
+  });
+});
 
 test("notebook assistant delegates scoped research and keeps its activity and traces after reload", async ({
   browser,
@@ -324,6 +514,19 @@ test("notebook assistant delegates scoped research and keeps its activity and tr
     await expect(page.locator(".agent-result .markdown")).toContainText(
       "both describe attention",
     );
+    const report = page.getByRole("region", { name: "Research report reader" });
+    await report
+      .getByRole("button", { name: "Read source 1", exact: true })
+      .first()
+      .click();
+    const passage = report
+      .locator("details.research-source-entry[open]")
+      .first();
+    await expect(passage.locator("summary")).toBeFocused();
+    await expect(passage.locator("pre")).toContainText(run.citations[0].text);
+    await expect(
+      page.getByRole("button", { name: "Return Agent to sidebar" }),
+    ).toBeInViewport();
     await page
       .getByRole("button", { name: "Save report to Notes", exact: true })
       .click();

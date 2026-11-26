@@ -11,10 +11,11 @@ import {
 import "../workflows.css";
 import { apiJSON } from "../lib/api";
 import { citationMarkdown } from "../lib/citations";
+import { visibleAnswer } from "../lib/visible-answer";
 import { download } from "../lib/storage";
-import { researchReportMarkdown } from "../lib/research-report";
+import { ResearchReportReader } from "./ResearchReportReader";
 import { readCompleteTrace } from "../lib/trace-export";
-import type { Citation, StudyArtifact } from "../types";
+import type { Citation, Source, StudyArtifact } from "../types";
 import type {
   ActionProposal,
   ProposalAction,
@@ -61,6 +62,7 @@ const workflowNames = {
 } as const;
 export function EvidenceWorkflows({
   notebookId,
+  sources,
   onCitation,
   onSave,
   onSaveResearch,
@@ -69,6 +71,7 @@ export function EvidenceWorkflows({
   onReuseRequest,
 }: {
   notebookId: string;
+  sources: Source[];
   onCitation: (c: Citation) => void;
   onSave: (a: StudyArtifact) => void;
   onSaveResearch: (run: WorkflowRun) => Promise<void>;
@@ -271,45 +274,31 @@ export function EvidenceWorkflows({
           {run.error && <p role="alert">{run.error}</p>}
           {run.workflow === "research_team" &&
             !["queued", "running"].includes(run.status) && (
-              <div className="workflow-buttons research-report-actions">
-                {run.status === "completed" && (
+              <>
+                {(run.answer || run.researchTeam?.some((a) => a.answer)) && (
+                  <ResearchReportReader
+                    run={run}
+                    sources={sources}
+                    onCitation={onCitation}
+                    saved={savedResearchRuns.includes(run.id)}
+                    onSave={
+                      run.status === "completed"
+                        ? () => void act(() => onSaveResearch(run))
+                        : undefined
+                    }
+                  />
+                )}
+                <div className="workflow-buttons research-report-actions">
                   <button
                     type="button"
-                    className="primary-button"
-                    disabled={busy || savedResearchRuns.includes(run.id)}
-                    onClick={() => void act(() => onSaveResearch(run))}
+                    className="text-button"
+                    disabled={!onReuseRequest}
+                    onClick={() => onReuseRequest?.(run.prompt)}
                   >
-                    {savedResearchRuns.includes(run.id)
-                      ? "Saved to Notes"
-                      : "Save report to Notes"}
+                    Use request again
                   </button>
-                )}
-                <button
-                  type="button"
-                  className="secondary-button"
-                  disabled={
-                    !run.answer && !run.researchTeam?.some((a) => a.answer)
-                  }
-                  onClick={() =>
-                    download(
-                      new Blob([researchReportMarkdown(run, true)], {
-                        type: "text/markdown",
-                      }),
-                      `research-${run.id}.md`,
-                    )
-                  }
-                >
-                  Download report
-                </button>
-                <button
-                  type="button"
-                  className="text-button"
-                  disabled={!onReuseRequest}
-                  onClick={() => onReuseRequest?.(run.prompt)}
-                >
-                  Use request again
-                </button>
-              </div>
+                </div>
+              </>
             )}
           {run.workflow === "research_team" &&
             (run.status === "queued" || run.status === "running") && (
@@ -338,7 +327,7 @@ export function EvidenceWorkflows({
               onCitation={onCitation}
             />
           ) : (
-            <p className="workflow-answer">{run.answer}</p>
+            <p className="workflow-answer">{visibleAnswer(run.answer)}</p>
           )}
           <details>
             <summary>
@@ -740,20 +729,21 @@ function ResearchTeamRun({
           </li>
         ))}
       </ol>
-      {!!run.answer && (
-        <section className="workflow-report research-team-synthesis">
-          <h4>Research report</h4>
-          <p className="agent-fine">
-            AI-reviewed draft · check the cited pages before relying on its
-            findings.
-          </p>
-          <ResearchMarkdown
-            content={run.answer}
-            run={run}
-            onCitation={onCitation}
-          />
-        </section>
-      )}
+      {!!run.answer &&
+        (run.status === "running" || run.status === "queued") && (
+          <section className="workflow-report research-team-synthesis">
+            <h4>Research report</h4>
+            <p className="agent-fine">
+              AI-reviewed draft · check the cited pages before relying on its
+              findings.
+            </p>
+            <ResearchMarkdown
+              content={run.answer}
+              run={run}
+              onCitation={onCitation}
+            />
+          </section>
+        )}
       <div className="research-team-heading">
         <div>
           <h5>Research team</h5>
@@ -957,7 +947,7 @@ function ResearchMarkdown({
         },
       }}
     >
-      {citationMarkdown(content, [
+      {citationMarkdown(visibleAnswer(content), [
         ...run.citations,
         ...(run.webEvidence ?? []),
       ])}

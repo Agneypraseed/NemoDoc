@@ -6,7 +6,14 @@ import {
   useState,
   type ReactNode,
 } from "react";
-import { ArrowUpRight, RefreshCw, X, Download } from "lucide-react";
+import {
+  ArrowLeft,
+  ArrowUpRight,
+  BookOpen,
+  RefreshCw,
+  Download,
+  ListTree,
+} from "lucide-react";
 import { apiJSON } from "../lib/api";
 import { download } from "../lib/storage";
 import {
@@ -67,6 +74,15 @@ export function AgentDashboard({
     [busy, setBusy] = useState(false),
     [error, setError] = useState("");
   const [selected, setSelected] = useState<DashboardTrace>();
+  const inspectionStart = useRef<HTMLElement>(null);
+  const trigger = useRef<HTMLButtonElement>(null);
+  const traceStart = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (selected) {
+      inspectionStart.current?.focus({ preventScroll: true });
+      inspectionStart.current?.scrollIntoView({ block: "start" });
+    }
+  }, [selected]);
   const [pricing, setPricing] = useState(false);
   const [confirmClear, setConfirmClear] = useState(false);
   const [clearing, setClearing] = useState(false);
@@ -129,8 +145,74 @@ export function AgentDashboard({
       (!model || t.models.some((m) => m.key === model)),
   );
   const summary = summarizeDashboard(traces, model);
+  const inspectedTrace =
+    selected &&
+    (data?.traces.find((t) => t.traceId === selected.traceId) ?? selected);
+  const selectedResult = selected && renderResult?.(selected.traceId);
+  const showReport = !!selectedResult && inspectedTrace?.status === "completed";
   return (
     <section className="agent-dashboard" aria-label="Agent dashboard">
+      {inspectedTrace && (
+        <section
+          ref={inspectionStart}
+          tabIndex={-1}
+          className="research-inspector"
+          aria-label="Research inspection"
+        >
+          <nav
+            className="research-inspector-nav"
+            aria-label="Inspection navigation"
+          >
+            <button
+              type="button"
+              aria-label="Close activity inspection"
+              onClick={() => {
+                setSelected(undefined);
+                trigger.current?.focus();
+              }}
+            >
+              <ArrowLeft size={15} /> All activity
+            </button>
+            {selectedResult && (
+              <div className="research-inspector-links">
+                {showReport && (
+                  <button
+                    type="button"
+                    aria-label="View report"
+                    onClick={() => {
+                      inspectionStart.current?.focus({ preventScroll: true });
+                      inspectionStart.current?.scrollIntoView({
+                        block: "start",
+                      });
+                    }}
+                  >
+                    <BookOpen size={15} /> Report
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={() => {
+                    traceStart.current?.focus({ preventScroll: true });
+                    traceStart.current?.scrollIntoView({ block: "start" });
+                  }}
+                >
+                  <ListTree size={15} /> View trace
+                </button>
+              </div>
+            )}
+          </nav>
+          {selectedResult}
+          <div ref={traceStart} className="research-trace-start" tabIndex={-1}>
+            <TraceInspection
+              key={inspectedTrace.traceId}
+              notebookId={notebookId}
+              trace={inspectedTrace}
+              hasReport={!!selectedResult}
+              onResearch={onResearch}
+            />
+          </div>
+        </section>
+      )}
       <header className="dashboard-heading">
         <div>
           <h2>Agent dashboard</h2>
@@ -211,6 +293,106 @@ export function AgentDashboard({
       )}
       {data && (
         <>
+          <section className="dashboard-surface">
+            <h3>Recent work</h3>
+            {traces.length ? (
+              <>
+                <div className="dashboard-table-scroll">
+                  <table>
+                    <thead>
+                      <tr>
+                        <th>Task</th>
+                        <th>Status</th>
+                        <th>Started</th>
+                        <th>Duration</th>
+                        <th>
+                          <span className="sr-only">Action</span>
+                        </th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {traces.slice(0, visible).map((t) => (
+                        <tr
+                          key={t.traceId}
+                          aria-selected={selected?.traceId === t.traceId}
+                        >
+                          <th scope="row">
+                            {t.name}
+                            {t.request && t.request !== t.name && (
+                              <span className="dashboard-request-preview">
+                                {t.request}
+                              </span>
+                            )}
+                            <small>{label(t.kind)}</small>
+                          </th>
+                          <td>
+                            <span className={`dashboard-status is-${t.status}`}>
+                              <i aria-hidden="true" />
+                              {label(t.status)}
+                            </span>
+                          </td>
+                          <td>
+                            <time
+                              dateTime={new Date(t.createdAt).toISOString()}
+                            >
+                              {new Date(t.createdAt).toLocaleString(undefined, {
+                                month: "short",
+                                day: "numeric",
+                                hour: "2-digit",
+                                minute: "2-digit",
+                              })}
+                            </time>
+                          </td>
+                          <td>{duration(t.durationMs)}</td>
+                          <td>
+                            <button
+                              className="text-button"
+                              aria-label={`Inspect ${t.name}`}
+                              onClick={(event) => {
+                                trigger.current = event.currentTarget;
+                                setSelected(t);
+                              }}
+                            >
+                              Inspect
+                              <ArrowUpRight size={14} />
+                            </button>
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+                {visible < traces.length && (
+                  <button
+                    className="text-button"
+                    onClick={() => setVisible((v) => v + 20)}
+                  >
+                    Show more work
+                  </button>
+                )}
+              </>
+            ) : (
+              <div className="dashboard-empty">
+                <p>
+                  {data.traces.length
+                    ? "No work matches these filters."
+                    : "Your agents’ work will appear here."}
+                </p>
+                <button
+                  className="text-button"
+                  onClick={() =>
+                    data.traces.length
+                      ? (setStatus(""), setModel(""))
+                      : onResearch()
+                  }
+                >
+                  {data.traces.length
+                    ? "Clear filters"
+                    : "Start a research task"}
+                </button>
+              </div>
+            )}
+          </section>
           <dl className="dashboard-stats" aria-label="Activity totals">
             <div>
               <dt>Runs & plans</dt>
@@ -356,113 +538,6 @@ export function AgentDashboard({
               and complete usage reports; they are estimates, not invoices.
             </p>
           </section>
-          <section className="dashboard-surface">
-            <h3>Recent work</h3>
-            {traces.length ? (
-              <>
-                <div className="dashboard-table-scroll">
-                  <table>
-                    <thead>
-                      <tr>
-                        <th>Task</th>
-                        <th>Status</th>
-                        <th>Started</th>
-                        <th>Duration</th>
-                        <th>
-                          <span className="sr-only">Action</span>
-                        </th>
-                      </tr>
-                    </thead>
-                    <tbody>
-                      {traces.slice(0, visible).map((t) => (
-                        <tr
-                          key={t.traceId}
-                          aria-selected={selected?.traceId === t.traceId}
-                        >
-                          <th scope="row">
-                            {t.request || t.name}
-                            <small>{label(t.kind)}</small>
-                          </th>
-                          <td>
-                            <span className={`dashboard-status is-${t.status}`}>
-                              <i aria-hidden="true" />
-                              {label(t.status)}
-                            </span>
-                          </td>
-                          <td>
-                            <time
-                              dateTime={new Date(t.createdAt).toISOString()}
-                            >
-                              {new Date(t.createdAt).toLocaleString(undefined, {
-                                month: "short",
-                                day: "numeric",
-                                hour: "2-digit",
-                                minute: "2-digit",
-                              })}
-                            </time>
-                          </td>
-                          <td>{duration(t.durationMs)}</td>
-                          <td>
-                            <button
-                              className="text-button"
-                              aria-label={`Inspect ${t.name}`}
-                              onClick={() => setSelected(t)}
-                            >
-                              Inspect
-                              <ArrowUpRight size={14} />
-                            </button>
-                          </td>
-                        </tr>
-                      ))}
-                    </tbody>
-                  </table>
-                </div>
-                {visible < traces.length && (
-                  <button
-                    className="text-button"
-                    onClick={() => setVisible((v) => v + 20)}
-                  >
-                    Show more work
-                  </button>
-                )}
-              </>
-            ) : (
-              <div className="dashboard-empty">
-                <p>
-                  {data.traces.length
-                    ? "No work matches these filters."
-                    : "Your agents’ work will appear here."}
-                </p>
-                <button
-                  className="text-button"
-                  onClick={() =>
-                    data.traces.length
-                      ? (setStatus(""), setModel(""))
-                      : onResearch()
-                  }
-                >
-                  {data.traces.length
-                    ? "Clear filters"
-                    : "Start a research task"}
-                </button>
-              </div>
-            )}
-          </section>
-          {selected && (
-            <>
-              {renderResult?.(selected.traceId)}
-              <TraceInspection
-                key={selected.traceId}
-                notebookId={notebookId}
-                trace={
-                  data.traces.find((t) => t.traceId === selected.traceId) ??
-                  selected
-                }
-                onClose={() => setSelected(undefined)}
-                onResearch={onResearch}
-              />
-            </>
-          )}
           <p className="dashboard-caption">
             {data.persistence === "persisted"
               ? "Stored in PostgreSQL"
@@ -714,12 +789,12 @@ function Pricing({
 function TraceInspection({
   notebookId,
   trace,
-  onClose,
+  hasReport,
   onResearch,
 }: {
   notebookId: string;
   trace: DashboardTrace;
-  onClose: () => void;
+  hasReport: boolean;
   onResearch: (traceId?: string) => void;
 }) {
   const [detail, setDetail] = useState<TraceDetail>(),
@@ -727,7 +802,6 @@ function TraceInspection({
     [visibleEvents, setVisibleEvents] = useState(100),
     [error, setError] = useState(""),
     [busy, setBusy] = useState(false);
-  const heading = useRef<HTMLHeadingElement>(null);
   const root = `/api/agent/workspace/${encodeURIComponent(notebookId)}/traces/${encodeURIComponent(trace.traceId)}`;
   const acceptEventPage = useCallback((snapshot: TraceEventPage) => {
     // A manual page can extend past the activity feed's automatic read limit.
@@ -735,10 +809,6 @@ function TraceInspection({
       current && current.nextCursor > snapshot.nextCursor ? current : snapshot,
     );
   }, []);
-  useEffect(() => {
-    heading.current?.focus({ preventScroll: true });
-    heading.current?.scrollIntoView({ block: "nearest" });
-  }, [root]);
   const shown = page?.events.slice(0, visibleEvents) ?? [];
   const more = !!page && (page.hasMore || shown.length < page.events.length);
   return (
@@ -747,16 +817,7 @@ function TraceInspection({
       aria-label="Selected activity"
     >
       <div className="dashboard-section-heading">
-        <h3 ref={heading} tabIndex={-1}>
-          {trace.name}
-        </h3>
-        <button
-          className="icon-button"
-          aria-label="Close activity inspection"
-          onClick={onClose}
-        >
-          <X size={18} />
-        </button>
+        <h3>{hasReport ? "Run trace" : trace.name}</h3>
       </div>
       <p>
         {label(detail?.status ?? trace.status)} ·{" "}

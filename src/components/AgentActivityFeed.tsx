@@ -1,9 +1,10 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
 import {
   Check,
   ChevronRight,
+  ClipboardCopy,
   Download,
   FileText,
   Globe2,
@@ -21,6 +22,7 @@ import {
   feedStageLabels,
   type FeedAction,
   type FeedAgent,
+  type FeedSource,
 } from "../lib/agent-feed";
 import type { AgentRun } from "../agent-types";
 import type { TraceDetail, TraceEvent, TraceEventPage } from "../trace-types";
@@ -38,6 +40,7 @@ const statusLabels = {
   rejected: "Not allowed",
   interrupted: "Interrupted",
 };
+const maxTimelineEvents = 50_000;
 
 export function AgentActivityFeed({
   notebookId,
@@ -61,6 +64,7 @@ export function AgentActivityFeed({
   const [error, setError] = useState("");
   const [loading, setLoading] = useState(!!traceId);
   const [exporting, setExporting] = useState(false);
+  const [limited, setLimited] = useState(false);
   const [revision, setRevision] = useState(0);
   const activeRef = useRef(
     active ?? (run ? run.status === "running" : undefined),
@@ -70,10 +74,13 @@ export function AgentActivityFeed({
     const controller = new AbortController();
     let timer: ReturnType<typeof setTimeout> | undefined;
     let cursor = 0;
+    let reachedLimit = false;
+    let nextPublishAt = 0;
     const saved = new Map<string, TraceEvent>();
     setDetail(undefined);
     setEvents([]);
     setError("");
+    setLimited(false);
     setLoading(!!traceId);
     if (!traceId) return () => controller.abort();
     const root = `/api/agent/workspace/${encodeURIComponent(notebookId)}/traces/${encodeURIComponent(traceId)}`;
@@ -90,36 +97,52 @@ export function AgentActivityFeed({
         if (controller.signal.aborted) return;
         setDetail(snapshot);
         onDetail?.(snapshot);
-        poll =
-          activeRef.current === true ||
-          ["running", "queued"].includes(snapshot.status);
-        for (;;) {
+        poll = ["running", "queued"].includes(snapshot.status);
+        while (!reachedLimit) {
+          const remaining = maxTimelineEvents - saved.size;
           const page = await apiJSON<TraceEventPage>(
-            `${root}/events?after=${cursor}&limit=200`,
+            `${root}/events?after=${cursor}&limit=${Math.min(200, remaining) || 1}`,
             undefined,
             controller.signal,
           );
           if (controller.signal.aborted) return;
-          for (const event of page.events) {
+          if (page.hasMore && page.nextCursor <= cursor)
+            throw new Error(
+              "The activity log could not advance. Try refreshing it.",
+            );
+          const accepted = page.events.slice(0, remaining);
+          for (const event of accepted) {
             if (event.notebookId !== notebookId || event.traceId !== traceId)
               throw new Error(
                 "An activity event does not belong to this notebook.",
               );
             saved.set(event.eventId, event);
           }
-          if (page.hasMore && page.nextCursor <= cursor)
-            throw new Error(
-              "The activity log could not advance. Try refreshing it.",
-            );
-          cursor = Math.max(cursor, page.nextCursor);
-          const events = [...saved.values()];
-          setEvents(events);
-          onEventPage?.({ ...page, events });
+          // Keep the cursor on the last accepted event so manual paging can continue.
+          const overflow = accepted.length < page.events.length;
+          cursor = Math.max(
+            cursor,
+            overflow ? (accepted.at(-1)?.sequence ?? cursor) : page.nextCursor,
+          );
+          reachedLimit =
+            overflow || (saved.size >= maxTimelineEvents && page.hasMore);
+          if (reachedLimit) setLimited(true);
+          if (
+            !page.hasMore ||
+            reachedLimit ||
+            performance.now() >= nextPublishAt
+          ) {
+            const events = [...saved.values()];
+            setEvents(events);
+            onEventPage?.({
+              ...page,
+              events,
+              nextCursor: cursor,
+              hasMore: page.hasMore || overflow,
+            });
+            nextPublishAt = performance.now() + 500;
+          }
           if (!page.hasMore) break;
-          if (saved.size >= 50000)
-            throw new Error(
-              "This run has a very large log. Download the activity log to inspect its remaining events.",
-            );
         }
         setError("");
       } catch (cause) {
@@ -155,11 +178,9 @@ export function AgentActivityFeed({
       ),
     [currentDetail, events, currentRun, notebookId, traceId],
   );
-  const running =
-    active === true ||
-    currentRun?.status === "running" ||
-    currentDetail?.status === "running" ||
-    currentDetail?.status === "queued";
+  const running = currentDetail
+    ? ["running", "queued"].includes(currentDetail.status)
+    : (active ?? currentRun?.status === "running");
   const exportTrace = async () => {
     if (!traceId) return;
     setExporting(true);
@@ -216,6 +237,12 @@ export function AgentActivityFeed({
           </button>
         </p>
       )}
+      {limited && (
+        <p className="agent-feed-note" role="status">
+          Showing the first {maxTimelineEvents.toLocaleString()} events. Open
+          the technical trace in the dashboard to inspect later events.
+        </p>
+      )}
       {loading && !events.length && !run?.steps.length ? (
         <p className="agent-feed-note" role="status">
           Loading saved activity…
@@ -244,6 +271,12 @@ export function AgentActivityFeed({
 }
 
 function AgentGroup({ group }: { group: FeedAgent }) {
+  const [firstInspected, setFirstInspected] = useState<string>();
+  const recentStart = Math.max(0, group.actions.length - 12);
+  const anchor = firstInspected
+    ? group.actions.findIndex((a) => a.id === firstInspected)
+    : -1;
+  const start = anchor < 0 ? recentStart : Math.min(recentStart, anchor);
   const Icon =
     group.kind === "web_researcher"
       ? Globe2
@@ -257,16 +290,22 @@ function AgentGroup({ group }: { group: FeedAgent }) {
     <li className="agent-feed-agent" data-agent-kind={group.kind}>
       <details open>
         <summary>
-          <ChevronRight className="agent-feed-chevron" size={14} />
-          <Icon size={18} className="agent-feed-agent-icon" />
+          <span className="agent-feed-role-icon">
+            <Icon size={16} aria-hidden="true" />
+          </span>
           <span className="agent-feed-agent-name">{group.name}</span>
           <span className={`agent-feed-state is-${group.status}`}>
             {statusLabels[group.status]}
           </span>
+          <ChevronRight
+            aria-hidden="true"
+            className="agent-feed-chevron"
+            size={14}
+          />
         </summary>
         <div className="agent-feed-agent-content">
           {group.assignment && (
-            <p className="agent-feed-assignment">{group.assignment}</p>
+            <ActionText label="Assignment" text={group.assignment} />
           )}
           {group.status === "running" && (
             <p className="agent-feed-note" role="status">
@@ -275,11 +314,29 @@ function AgentGroup({ group }: { group: FeedAgent }) {
             </p>
           )}
           {group.actions.length ? (
-            <ol className="agent-feed-actions">
-              {group.actions.map((action) => (
-                <ActionRow key={action.id} action={action} />
-              ))}
-            </ol>
+            <>
+              {start > 0 && (
+                <button
+                  type="button"
+                  className="text-button agent-feed-earlier"
+                  onClick={() =>
+                    setFirstInspected(group.actions[Math.max(0, start - 12)].id)
+                  }
+                >
+                  Show {Math.min(12, start)} earlier action
+                  {start === 1 ? "" : "s"}
+                </button>
+              )}
+              <ol className="agent-feed-actions">
+                {group.actions.slice(start).map((action) => (
+                  <ActionRow
+                    key={action.id}
+                    action={action}
+                    onInspect={() => setFirstInspected(group.actions[start].id)}
+                  />
+                ))}
+              </ol>
+            </>
           ) : (
             group.status !== "running" && (
               <p className="agent-feed-note">No tool actions were recorded.</p>
@@ -293,11 +350,10 @@ function AgentGroup({ group }: { group: FeedAgent }) {
           )}
           {group.error && <p className="agent-feed-error">{group.error}</p>}
           {group.status === "completed" && group.findings && (
-            <details className="agent-feed-findings">
-              <summary>
-                <ChevronRight className="agent-feed-chevron" size={13} />{" "}
-                {group.noEvidence ? "Research outcome" : "Findings"}
-              </summary>
+            <Disclosure
+              className="agent-feed-findings"
+              label={group.noEvidence ? "Research outcome" : "Findings"}
+            >
               <div className="agent-feed-findings-text">
                 <ReactMarkdown
                   skipHtml
@@ -310,7 +366,7 @@ function AgentGroup({ group }: { group: FeedAgent }) {
                   {group.findings}
                 </ReactMarkdown>
               </div>
-            </details>
+            </Disclosure>
           )}
         </div>
       </details>
@@ -318,7 +374,125 @@ function AgentGroup({ group }: { group: FeedAgent }) {
   );
 }
 
-function ActionRow({ action }: { action: FeedAction }) {
+function Disclosure({
+  label,
+  children,
+  className = "",
+}: {
+  label: ReactNode;
+  children: ReactNode;
+  className?: string;
+}) {
+  const [expanded, setExpanded] = useState(false);
+  return (
+    <details
+      className={`agent-feed-disclosure ${className}`}
+      onToggle={(e) => setExpanded(e.currentTarget.open)}
+    >
+      <summary>
+        <ChevronRight
+          aria-hidden="true"
+          className="agent-feed-chevron"
+          size={13}
+        />
+        {label}
+      </summary>
+      {expanded && children}
+    </details>
+  );
+}
+
+function ActionText({ label, text }: { label: string; text: string }) {
+  if (text.length <= 240 && text.split("\n", 4).length < 4) {
+    return (
+      <div className="agent-feed-field">
+        <span>{label}</span>
+        <p>{text}</p>
+      </div>
+    );
+  }
+  return (
+    <Disclosure
+      className="agent-feed-long-text"
+      label={
+        <>
+          <span>Full {label.toLowerCase()}</span>
+          <span className="agent-feed-preview" aria-hidden="true">
+            {text.slice(0, 140).trim()}
+            {text.length > 140 && "…"}
+          </span>
+        </>
+      }
+    >
+      <p>{text}</p>
+    </Disclosure>
+  );
+}
+
+function SourceExcerpt({ source }: { source: FeedSource }) {
+  const excerpt = source.excerpt;
+  const [copyStatus, setCopyStatus] = useState("");
+  return (
+    <li>
+      {source.citationId && (
+        <span className="agent-feed-citation">[{source.citationId}]</span>
+      )}
+      <div>
+        {source.url ? (
+          <a href={source.url} target="_blank" rel="noreferrer">
+            {source.title}
+          </a>
+        ) : (
+          <span>{source.title}</span>
+        )}
+        {excerpt && (
+          <Disclosure
+            className="agent-feed-excerpt"
+            label={source.candidate ? "Search excerpt" : "Retrieved excerpt"}
+          >
+            <blockquote>{excerpt}</blockquote>
+            <button
+              className="text-button agent-feed-copy"
+              type="button"
+              onClick={async () => {
+                try {
+                  await navigator.clipboard.writeText(excerpt);
+                  setCopyStatus("Copied.");
+                } catch {
+                  setCopyStatus("Select the excerpt to copy it.");
+                }
+              }}
+            >
+              <ClipboardCopy size={13} aria-hidden="true" />
+              Copy excerpt
+            </button>
+            {copyStatus && (
+              <span className="agent-feed-copy-status" role="status">
+                {copyStatus}
+              </span>
+            )}
+          </Disclosure>
+        )}
+      </div>
+    </li>
+  );
+}
+
+function ActionRow({
+  action,
+  onInspect,
+}: {
+  action: FeedAction;
+  onInspect: () => void;
+}) {
+  const [userExpanded, setUserExpanded] = useState<boolean>();
+  const expanded = userExpanded ?? action.status === "running";
+  const sourceRow = (source: FeedSource, index: number) => (
+    <SourceExcerpt
+      source={source}
+      key={`${source.url ?? source.title}:${index}`}
+    />
+  );
   const Icon =
     action.status === "failed" || action.status === "rejected"
       ? TriangleAlert
@@ -338,9 +512,14 @@ function ActionRow({ action }: { action: FeedAction }) {
       className={`agent-feed-action is-${action.status}`}
       data-action={action.tool}
     >
-      <details open={action.status === "running"}>
-        <summary>
-          <ChevronRight className="agent-feed-chevron" size={12} />
+      <details open={expanded}>
+        <summary
+          onClick={(event) => {
+            event.preventDefault();
+            onInspect();
+            setUserExpanded(!expanded);
+          }}
+        >
           <Icon
             size={15}
             className={action.status === "running" ? "agent-feed-spinner" : ""}
@@ -356,57 +535,45 @@ function ActionRow({ action }: { action: FeedAction }) {
           <time dateTime={new Date(action.at).toISOString()}>
             {time(action.at)}
           </time>
+          <ChevronRight
+            aria-hidden="true"
+            className="agent-feed-chevron"
+            size={13}
+          />
         </summary>
-        <div className="agent-feed-action-detail">
-          {action.query && (
-            <p className="agent-feed-query">
-              <span>Query</span> {action.query}
-            </p>
-          )}
-          {action.url && (
-            <a href={action.url} target="_blank" rel="noreferrer">
-              {action.url}
-            </a>
-          )}
-          {action.summary && <p>{action.summary}</p>}
-          {action.sources.some((source) => source.candidate) && (
-            <p className="agent-feed-note">
-              Search results · pages must be read before citing them
-            </p>
-          )}
-          {!!action.sources.length && (
-            <ul className="agent-feed-sources">
-              {action.sources.map((source, index) => (
-                <li key={`${source.url ?? source.title}:${index}`}>
-                  {source.citationId && (
-                    <span className="agent-feed-citation">
-                      [{source.citationId}]
-                    </span>
-                  )}
-                  <div>
-                    {source.url ? (
-                      <a href={source.url} target="_blank" rel="noreferrer">
-                        {source.title}
-                      </a>
-                    ) : (
-                      <span>{source.title}</span>
-                    )}
-                    {source.excerpt && (
-                      <details>
-                        <summary>
-                          {source.candidate
-                            ? "Search excerpt"
-                            : "Retrieved excerpt"}
-                        </summary>
-                        <p>{source.excerpt}</p>
-                      </details>
-                    )}
-                  </div>
-                </li>
-              ))}
-            </ul>
-          )}
-        </div>
+        {expanded && (
+          <div className="agent-feed-action-detail">
+            <code className="agent-feed-tool-name">{action.tool}</code>
+            {action.query && <ActionText label="Query" text={action.query} />}
+            {action.url && (
+              <a href={action.url} target="_blank" rel="noreferrer">
+                {action.url}
+              </a>
+            )}
+            {action.summary && (
+              <ActionText label="Result" text={action.summary} />
+            )}
+            {action.sources.some((source) => source.candidate) && (
+              <p className="agent-feed-note">
+                Search results · pages must be read before citing them
+              </p>
+            )}
+            {!!action.sources.length && (
+              <ul className="agent-feed-sources">
+                {action.sources.slice(0, 3).map(sourceRow)}
+              </ul>
+            )}
+            {action.sources.length > 3 && (
+              <Disclosure
+                label={`${action.sources.length - 3} more ${action.sources.length === 4 ? "source" : "sources"}`}
+              >
+                <ul className="agent-feed-sources">
+                  {action.sources.slice(3).map(sourceRow)}
+                </ul>
+              </Disclosure>
+            )}
+          </div>
+        )}
       </details>
     </li>
   );

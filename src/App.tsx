@@ -1145,17 +1145,18 @@ export default function App() {
   };
   const saveResearch = async (
     run: WorkflowRun | import("./agent-types").AgentRun,
+    history?: import("./agent-types").AgentRun[],
   ) => {
     const current = notebooks.find((n) => n.id === run.notebookId);
     if (!current)
       throw new Error("Open the original notebook before saving this report.");
-    const updated = saveResearchToNotes(current, run, sources);
+    const updated = saveResearchToNotes(current, run, sources, history);
     if (!updated) return;
     await storage.notebook(updated);
     setNotebooks((list) =>
       list.map((n) => {
         if (n.id !== updated.id) return n;
-        const merged = saveResearchToNotes(n, run, sources);
+        const merged = saveResearchToNotes(n, run, sources, history);
         if (!merged) return n;
         void storage.notebook(merged).catch(reportStorageError);
         return merged;

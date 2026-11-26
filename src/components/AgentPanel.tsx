@@ -1,4 +1,4 @@
-import { agentReportMarkdown } from "../lib/research-report";
+import { ResearchReportReader } from "./ResearchReportReader";
 import { useEffect, useState } from "react";
 import {
   Clock3,
@@ -17,6 +17,7 @@ import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
 import { apiJSON } from "../lib/api";
 import { citationReferences } from "../lib/citations";
+import { visibleAnswer } from "../lib/visible-answer";
 import { download } from "../lib/storage";
 import { AgentConnections } from "./AgentConnections";
 import { McpConnections, ReviewMcpWatch } from "./McpConnections";
@@ -69,7 +70,10 @@ export function AgentPanel({
   notes: string;
   onCitation: (c: Citation) => void;
   onSave: (a: StudyArtifact) => void;
-  onSaveResearch: (run: WorkflowRun | AgentRun) => Promise<void>;
+  onSaveResearch: (
+    run: WorkflowRun | AgentRun,
+    history?: AgentRun[],
+  ) => Promise<void>;
   savedResearchRuns: string[];
   onSettings: () => void;
 }) {
@@ -154,11 +158,14 @@ export function AgentPanel({
   const plan = data.plans.find((p) => p.notebookId === notebookId);
   const renderRun = (result: AgentRun) => (
     <RunResult
+      key={result.id}
       run={result}
-      hideActivity
+      sources={sources}
+      history={runs}
+      hideActivity={view === "dashboard"}
       savedReport={savedResearchRuns.includes(result.id)}
       onSaveReport={() =>
-        void act(() => onSaveResearch(result), "Report saved to Notes.")
+        void act(() => onSaveResearch(result, runs), "Report saved to Notes.")
       }
       onCancel={() =>
         void act(
@@ -415,6 +422,7 @@ export function AgentPanel({
           <EvidenceWorkflows
             key={view}
             notebookId={notebookId}
+            sources={sources}
             onCitation={onCitation}
             onSave={onSave}
             onSaveResearch={onSaveResearch}
@@ -908,6 +916,8 @@ export function AgentPanel({
 }
 function RunResult({
   run,
+  sources,
+  history,
   onCancel,
   onCitation,
   onSave,
@@ -916,6 +926,8 @@ function RunResult({
   onSaveReport,
 }: {
   run: AgentRun;
+  sources: Source[];
+  history: AgentRun[];
   hideActivity?: boolean;
   savedReport?: boolean;
   onSaveReport?: () => void;
@@ -925,24 +937,47 @@ function RunResult({
 }) {
   const citedIds = new Set(
     citationReferences(
-      run.answer,
+      visibleAnswer(run.answer),
       run.citations.map((c) => ({
         id: c.id,
         page: c.kind ? undefined : c.page,
       })),
     ),
   );
+  const hasReport = run.status === "completed" && !!run.answer;
   return (
     <article className="agent-result">
-      <div className="agent-section-title">
-        <h4>{run.title}</h4>
-        <span className={`agent-status ${run.status}`}>{run.status}</span>
-        {run.status === "running" && (
-          <button type="button" className="secondary-button" onClick={onCancel}>
-            <X size={14} /> Cancel task
-          </button>
-        )}
-      </div>
+      {hasReport && (
+        <ResearchReportReader
+          run={run}
+          sources={sources}
+          history={history}
+          saved={savedReport}
+          onSave={onSaveReport}
+          onCitation={onCitation}
+        >
+          {run.shortlist ? (
+            <ResearchShortlist shortlist={run.shortlist} />
+          ) : undefined}
+        </ResearchReportReader>
+      )}
+      {!hasReport && (
+        <>
+          <div className="agent-section-title">
+            <h4>{run.title}</h4>
+            <span className={`agent-status ${run.status}`}>{run.status}</span>
+            {run.status === "running" && (
+              <button
+                type="button"
+                className="secondary-button"
+                onClick={onCancel}
+              >
+                <X size={14} /> Cancel task
+              </button>
+            )}
+          </div>
+        </>
+      )}
       <small>
         {run.connection.model} · {run.calls}/{run.modelCallLimit ?? 8} model
         calls
@@ -978,86 +1013,67 @@ function RunResult({
           ))}
         </ul>
       )}
-      {run.shortlist && <ResearchShortlist shortlist={run.shortlist} />}
-      {run.answer && !run.shortlist && (
+      {!hasReport && run.shortlist && (
+        <ResearchShortlist shortlist={run.shortlist} />
+      )}
+      {!hasReport && run.answer && !run.shortlist && (
         <div className="markdown">
           <ReactMarkdown
             disallowedElements={["img"]}
             remarkPlugins={[remarkGfm]}
           >
-            {run.answer}
+            {visibleAnswer(run.answer)}
           </ReactMarkdown>
         </div>
       )}
-      {run.status === "completed" && run.answer && (
-        <div className="workflow-buttons">
-          <button
-            className="primary-button"
-            disabled={savedReport}
-            onClick={onSaveReport}
-          >
-            {savedReport ? "Saved to Notes" : "Save report to Notes"}
-          </button>
-          <button
-            className="secondary-button"
-            onClick={() =>
-              download(
-                new Blob([agentReportMarkdown(run)], { type: "text/markdown" }),
-                `research-${run.id}.md`,
-              )
-            }
-          >
-            Download report
-          </button>
-        </div>
-      )}
       {run.status === "completed" && <AgentDelivery key={run.id} run={run} />}
-      {run.citations
-        .filter((c) => citedIds.has(c.id))
-        .map((c) =>
-          c.kind === "mcp" ||
-          c.kind === "web" ||
-          c.kind === "file" ||
-          c.sourceId.startsWith("notes:") ? (
-            <details key={c.id}>
-              <summary>
-                [{c.id}] {c.sourceName} ·{" "}
-                {c.kind === "mcp"
-                  ? c.evidenceLevel || "MCP source"
-                  : c.kind === "web"
-                    ? "web page"
-                    : c.kind === "file"
-                      ? "local file"
-                      : `section ${c.page}`}
-              </summary>
-              {c.kind === "mcp" && (
-                <p>
-                  {[
-                    c.sourceUri,
-                    c.revision && `Revision ${c.revision}`,
-                    c.retrievedAt && at(c.retrievedAt),
-                  ]
-                    .filter(Boolean)
-                    .join(" · ")}
-                </p>
-              )}
-              {c.url && /^https?:\/\//i.test(c.url) && (
-                <a href={c.url} target="_blank" rel="noreferrer">
-                  Open cited page
-                </a>
-              )}
-              <pre>{c.text}</pre>
-            </details>
-          ) : (
-            <button
-              className="agent-citation"
-              key={c.id}
-              onClick={() => onCitation(c)}
-            >
-              [{c.id}] {c.sourceName} · p. {c.page}
-            </button>
-          ),
-        )}
+      {!hasReport &&
+        run.citations
+          .filter((c) => citedIds.has(c.id))
+          .map((c) =>
+            c.kind === "mcp" ||
+            c.kind === "web" ||
+            c.kind === "file" ||
+            c.sourceId.startsWith("notes:") ? (
+              <details key={c.id}>
+                <summary>
+                  [{c.id}] {c.sourceName} ·{" "}
+                  {c.kind === "mcp"
+                    ? c.evidenceLevel || "MCP source"
+                    : c.kind === "web"
+                      ? "web page"
+                      : c.kind === "file"
+                        ? "local file"
+                        : `section ${c.page}`}
+                </summary>
+                {c.kind === "mcp" && (
+                  <p>
+                    {[
+                      c.sourceUri,
+                      c.revision && `Revision ${c.revision}`,
+                      c.retrievedAt && at(c.retrievedAt),
+                    ]
+                      .filter(Boolean)
+                      .join(" · ")}
+                  </p>
+                )}
+                {c.url && /^https?:\/\//i.test(c.url) && (
+                  <a href={c.url} target="_blank" rel="noreferrer">
+                    Open cited page
+                  </a>
+                )}
+                <pre>{c.text}</pre>
+              </details>
+            ) : (
+              <button
+                className="agent-citation"
+                key={c.id}
+                onClick={() => onCitation(c)}
+              >
+                [{c.id}] {c.sourceName} · p. {c.page}
+              </button>
+            ),
+          )}
       {run.materials.map((a) => (
         <details key={a.id}>
           <summary>

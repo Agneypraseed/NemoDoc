@@ -1,6 +1,6 @@
 import { expect, test } from "@playwright/test";
 import type { AddressInfo } from "node:net";
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { createApp } from "../../server/app";
@@ -191,6 +191,41 @@ test("connect research servers, save a cited comparison and refresh its watch", 
     await expect(comparison.locator("td blockquote").first()).toContainText(
       /mit/i,
     );
+    const reader = page.getByRole("region", { name: "Research report reader" });
+    await reader.getByRole("button", { name: "Markdown", exact: true }).click();
+    const rawReport = await reader
+      .getByLabel("Report Markdown source")
+      .textContent();
+    expect(rawReport).toContain("### Cited evidence");
+    expect(rawReport).toContain("Atlas Small");
+    const reportDownload = page.waitForEvent("download");
+    await reader.getByRole("button", { name: "Download report" }).click();
+    const reportPath = path.join(directory, "downloaded-report.md");
+    await (await reportDownload).saveAs(reportPath);
+    expect(readFileSync(reportPath, "utf8")).toBe(rawReport);
+    const localText =
+      "# Reviewed comparison\n\nA locally reviewed source passage [4].\n\n### [4] Reviewed source\n\nThe recorded passage.";
+    await reader.getByLabel("Choose a Markdown file").setInputFiles({
+      name: "review.md",
+      mimeType: "text/markdown",
+      buffer: Buffer.from(localText),
+    });
+    await expect(
+      reader.getByRole("heading", { name: "Reviewed comparison" }),
+    ).toBeVisible();
+    await reader.getByRole("button", { name: "Read source 4" }).click();
+    await expect(
+      reader.getByRole("heading", { name: "[4] Reviewed source", exact: true }),
+    ).toBeFocused();
+    await reader.getByRole("button", { name: "Markdown", exact: true }).click();
+    await expect(reader.getByLabel("Report Markdown source")).toHaveText(
+      localText,
+    );
+    await reader
+      .getByRole("button", { name: "Return to agent report" })
+      .click();
+    await reader.getByRole("button", { name: "Preview", exact: true }).click();
+    await expect(comparison).toBeVisible();
     await page.getByRole("button", { name: "Save report to Notes" }).click();
     await expect(
       page.getByRole("button", { name: "Saved to Notes" }),
