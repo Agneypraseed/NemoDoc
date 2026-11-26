@@ -24,7 +24,8 @@
     "demo:workflows": "node scripts/record-workflows.mjs",
     "lint": "node scripts/check-boundaries.mjs && node --test scripts/check-boundaries.test.mjs",
     "verify": "npm run lint && npm run check && npm test && npm run build",
-    "verify:agents": "node scripts/verify-agents.mjs"
+    "verify:agents": "node scripts/verify-agents.mjs",
+    "verify:research:live": "npm run build && playwright test --config playwright.research-live.config.ts"
   },
   "dependencies": {
     "@openai/agents": "^0.21.0",

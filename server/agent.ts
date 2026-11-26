@@ -570,7 +570,18 @@ export class AgentWorker {
                 {
                   role: "user",
                   content:
-                    "This is your final model call. Answer now using only the evidence already retrieved and cite its numeric IDs. State any limitations; do not claim an action was completed without a successful tool result.",
+                    "This is your final model call. Answer directly from the retrieved excerpts. Put the exact bracketed ID beside each claim or comparison value. Available citations: " +
+                    run.citations
+                      .filter(
+                        (c) =>
+                          !execution ||
+                          execution.agent.citationIds.includes(c.id),
+                      )
+                      .map((c) =>
+                        c.kind ? `[${c.id}]` : `[${c.id}] (page ${c.page})`,
+                      )
+                      .join("; ") +
+                    ". Filenames and page numbers alone are not citations. State any limitations and report only actions with successful tool results.",
                 },
               ]
             : requestMessages,
@@ -1055,6 +1066,7 @@ export class AgentWorker {
           throw new Error(summary);
         return output;
       };
+      let reviewingSynthesis = false;
       await runNotebookAgent({
         name: "Personal research and study agent",
         messages,
@@ -1064,8 +1076,13 @@ export class AgentWorker {
         limitMessage: () =>
           `The agent reached its ${maxMainCalls}-call limit. Completed actions are in the history; try a smaller task.`,
         request: (attempt) =>
-          requestModel(messages, tools, undefined, attempt >= maxMainCalls),
-        accept: async (message) => {
+          requestModel(
+            messages,
+            tools,
+            undefined,
+            reviewingSynthesis || attempt >= maxMainCalls,
+          ),
+        accept: async (message, attempt) => {
           check();
           if (!message.content?.trim())
             throw new Error(
@@ -1163,6 +1180,34 @@ export class AgentWorker {
               },
             );
             return false;
+          }
+          // A specialist can cite both sides of a comparison and the lead can
+          // drop one of those references while retaining its figures.
+          if (
+            !reviewingSynthesis &&
+            attempt < maxMainCalls &&
+            run.agents?.length
+          ) {
+            const omitted = new Set(
+              run.agents
+                .filter((agent) => agent.status === "completed")
+                .flatMap((agent) => agent.citationIds)
+                .filter((id) => !refs.includes(id)),
+            );
+            if (omitted.size) {
+              reviewingSynthesis = true;
+              messages.push(
+                { role: "assistant", content },
+                {
+                  role: "user",
+                  content:
+                    "Review your draft against the specialists' original excerpts. They cited " +
+                    [...omitted].map((id) => `[${id}]`).join(", ") +
+                    " in findings that your draft may use without attribution. Cite the appropriate original beside each value, rule, or comparison that relies on it. Omit any evidence unrelated to your answer and remove unsupported claims. Return the revised report directly.",
+                },
+              );
+              return false;
+            }
           }
           run.answer = content;
           run.status = "completed";

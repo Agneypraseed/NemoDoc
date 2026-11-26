@@ -1,5 +1,20 @@
 # Live Nebius verification
 
+## Research use cases
+
+`npm run verify:research:live` builds NemoDoc and runs seven browser journeys against NVIDIA Nemotron on Nebius. Each journey starts its own loopback server and browser profile. The two web cases use the active, tested public-search connection. The remaining cases create synthetic notebook material with known source facts.
+
+Configure `NEBIUS_API_KEY` in the ignored local `.env` or process environment, test the web connection in Agent → Connections, and install a Playwright Chromium browser. `PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH` can select an existing Chromium executable. Run from PowerShell with live calls enabled for this invocation:
+
+```powershell
+$env:NEMODOC_RESEARCH_USE_CASES_LIVE = '1'
+try { npm run verify:research:live } finally { Remove-Item Env:NEMODOC_RESEARCH_USE_CASES_LIVE }
+```
+
+The checks cover a NASA museum label, NASA and ESA primary-source discovery, a first-year pricing comparison, a contract diligence review, a scheduled ferry bulletin, a desk handbook saved to Studio, and a delegated audit of a corrected count. They exercise the research form, worker, model responses, source citations and downstream actions. Each test prints its evidence directory under `output/research-use-case-*`. The audit also captures the active research timeline. These provider calls consume account credits. The regular test suites keep live checks disabled.
+
+## Earlier live checks
+
 **Historical record (2026-10-08).** The current MVP permits Nemotron models only. The Qwen/MiniCPM checks below describe the earlier implementation; those defaults and live test calls have been removed. `tests/e2e/live.spec.ts` now exercises Nemotron chat/study/agent with local keyword retrieval. See [the MML book verification](MML_VERIFICATION.md) for the current real book answer and page-download demo.
 
 Verified on 2026-10-08 using the user's configured Token Factory key. These checks made actual inference requests; no provider responses were mocked.

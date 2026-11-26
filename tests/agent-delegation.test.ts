@@ -248,6 +248,80 @@ test("main SDK agent delegates notebook and web research concurrently, retains c
   }
 });
 
+for (const betaDurationKnown of [true, false]) {
+  test(`lead reviews missed specialist evidence once and ${betaDurationKnown ? "cites the supporting source" : "drops the unsupported duration"}`, async () => {
+    const draft = "Alpha ran for two hours [1]. Beta ran for six hours.";
+    const alpha = "Alpha ran for two hours.";
+    const beta = betaDurationKnown
+      ? "Beta ran for six hours."
+      : "Beta ran outdoors.";
+    const final = betaDurationKnown
+      ? "Alpha ran for two hours [1]. Beta ran for six hours [2]."
+      : "Alpha ran for two hours [1]. Beta's duration could not be established.";
+    let leadCalls = 0;
+    const { data, worker } = fixture(
+      async (_url, init) => {
+        const body = JSON.parse(String(init?.body));
+        const output = lastOutput(body);
+        if (body.messages[0].content.includes("You are Trial researcher")) {
+          if (!output)
+            return reply(
+              call("read_passage", { sourceId: "allowed", page: 1 }),
+            );
+          if (output.id === 1)
+            return reply(call("read_passage", { sourceId: "beta", page: 1 }));
+          return reply({ content: alpha + " [1] " + beta + " [2]" });
+        }
+        leadCalls++;
+        if (!output)
+          return reply(
+            call("delegate_agents", {
+              agents: [
+                {
+                  name: "Trial researcher",
+                  kind: "researcher",
+                  instructions: "Read both original trial reports.",
+                },
+              ],
+            }),
+          );
+        assert.equal(output.agents[0].status, "completed");
+        assert.deepEqual(
+          output.agents[0].citations.map((c: { id: number }) => c.id),
+          [1, 2],
+        );
+        if (leadCalls === 2) return reply({ content: draft });
+        assert.equal(leadCalls, 3);
+        assert.deepEqual(body.tools, []);
+        assert.equal(body.tool_choice, "none");
+        assert.ok(
+          body.messages.some(
+            (m: { role: string; content: string }) =>
+              m.role === "assistant" && m.content === draft,
+          ),
+        );
+        return reply({ content: final });
+      },
+      {
+        prompt: "Compare the reported trial durations.",
+        sourceIds: ["allowed", "beta"],
+      },
+    );
+    data.state.sources[0].pages = [alpha];
+    data.state.sources.push({
+      id: "beta",
+      notebookId: "notebook",
+      name: "Beta.pdf",
+      pages: [beta],
+    });
+    await worker.tick(100);
+    const run = data.state.runs[0];
+    assert.equal(run.status, "completed", run.error);
+    assert.equal(leadCalls, 3);
+    assert.equal(run.answer, final);
+  });
+}
+
 test("a main agent with evidence gets a final answer turn at its delegation limit", async () => {
   let mainCalls = 0;
   const { data, worker } = fixture(

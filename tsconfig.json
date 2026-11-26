@@ -21,6 +21,7 @@
     "tests",
     "vite.config.ts",
     "playwright.config.ts",
-    "playwright.verification.config.ts"
+    "playwright.verification.config.ts",
+    "playwright.research-live.config.ts"
   ]
 }
