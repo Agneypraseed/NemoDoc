@@ -4,10 +4,18 @@ import type { McpGrant, McpPublicConnection } from "../mcp-types";
 import "./research-sources.css";
 
 const endpoint = "/api/mcp/connections";
+const connectionsChanged = "nemodoc:mcp-connections-changed";
+
 export function useMcpConnections(active: boolean) {
-  const [servers, setServers] = useState<McpPublicConnection[]>([]);
+  const [servers, setServers] = useState<McpPublicConnection[]>();
   const [error, setError] = useState("");
   const [reload, setReload] = useState(0);
+  useEffect(() => {
+    if (!active) return;
+    const refresh = () => setReload((value) => value + 1);
+    window.addEventListener(connectionsChanged, refresh);
+    return () => window.removeEventListener(connectionsChanged, refresh);
+  }, [active]);
   useEffect(() => {
     if (!active) return;
     const controller = new AbortController();
@@ -17,6 +25,7 @@ export function useMcpConnections(active: boolean) {
       controller.signal,
     )
       .then((data) => {
+        if (controller.signal.aborted) return;
         setServers(data.connections ?? []);
         setError("");
       })
@@ -28,15 +37,30 @@ export function useMcpConnections(active: boolean) {
       });
     return () => controller.abort();
   }, [active, reload]);
-  return { servers, error, refresh: () => setReload((value) => value + 1) };
+  return {
+    servers: servers ?? [],
+    loading: servers === undefined && !error,
+    error,
+    refresh: () => setReload((value) => value + 1),
+  };
 }
 
-export function McpConnections() {
-  const { servers, error, refresh } = useMcpConnections(true);
+export function McpConnections({ overview = false }: { overview?: boolean }) {
+  const { servers, loading, error, refresh } = useMcpConnections(true);
   const [adding, setAdding] = useState(false);
+  const notifyChanged = () =>
+    window.dispatchEvent(new Event(connectionsChanged));
+  const connected = servers.filter((server) => server.tested);
   return (
     <section className="agent-form mcp-connections" aria-label="MCP servers">
       <h3>MCP servers</h3>
+      {loading && <p role="status">Loading MCP servers…</p>}
+      {overview && !loading && !error && (
+        <p className="mcp-connection-count" role="status">
+          {connected.length} of {servers.length} connected
+          <small>Based on the latest connection test.</small>
+        </p>
+      )}
       {error && (
         <p role="alert">
           {error}{" "}
@@ -45,14 +69,47 @@ export function McpConnections() {
           </button>
         </p>
       )}
-      {servers.map((server) => (
-        <ServerSettings key={server.id} server={server} refresh={refresh} />
-      ))}
+      {(overview
+        ? [...connected, ...servers.filter((server) => !server.tested)]
+        : servers
+      ).map((server) =>
+        overview ? (
+          <details className="mcp-connection-row" key={server.id}>
+            <summary>
+              <span className="mcp-connection-title">
+                <strong>{server.name}</strong>
+                <span
+                  className="mcp-connection-status"
+                  data-connected={server.tested}
+                >
+                  {server.tested ? "Connected" : "Setup required"}
+                </span>
+              </span>
+              {server.tested && (
+                <small>
+                  Permitted tools · {server.permittedTools.join(", ") || "None"}
+                </small>
+              )}
+            </summary>
+            <ServerSettings
+              server={server}
+              refresh={notifyChanged}
+              hideHeader
+            />
+          </details>
+        ) : (
+          <ServerSettings
+            key={server.id}
+            server={server}
+            refresh={notifyChanged}
+          />
+        ),
+      )}
       {adding ? (
         <ServerSettings
           refresh={() => {
             setAdding(false);
-            refresh();
+            notifyChanged();
           }}
           onCancel={() => setAdding(false)}
         />
@@ -73,10 +130,12 @@ function ServerSettings({
   server,
   refresh,
   onCancel,
+  hideHeader = false,
 }: {
   server?: McpPublicConnection;
   refresh: () => void;
   onCancel?: () => void;
+  hideHeader?: boolean;
 }) {
   const [name, setName] = useState(server?.name ?? "");
   const [url, setUrl] = useState(server?.endpoint ?? "");
@@ -111,10 +170,15 @@ function ServerSettings({
       className="mcp-server"
       aria-label={server?.name ?? "New MCP server"}
     >
-      {server && (
+      {server && !hideHeader && (
         <header>
           <h4>{server.name}</h4>
-          <span>{server.tested ? "Tested" : "Setup required"}</span>
+          <span
+            className="mcp-connection-status"
+            data-connected={server.tested}
+          >
+            {server.tested ? "Connected" : "Setup required"}
+          </span>
         </header>
       )}
       {editing && (

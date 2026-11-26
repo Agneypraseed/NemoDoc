@@ -21,6 +21,8 @@ Profiles and their credentials remain in the local server settings beside the wo
 
 ## Connect public research tools
 
+Open **Settings → MCP servers** to see every saved server, its last connection-test status and its permitted research tools. Expand a server to test it or change its permissions. This list uses the same connections as **Agent → Connections**. Each research task selects its own tools from the permitted set.
+
 In **Agent → Connections → MCP servers**, test **Hugging Face** and **arXiv** to enable their research tools. For another catalog, choose **Add HTTPS server**, enter its public Streamable HTTP endpoint, and select its authentication method. For OAuth, open the authorization page, finish signing in, then return to test the connection. For a custom server, select the individual research tools and save their permissions.
 
 In **Research → MCP research sources**, select the tools for this task. For example, select `search_models`, `read_model_card`, `search_papers`, and `read_paper` to compare English and German retrieval models. The web search checkbox separately grants access to publisher or benchmark pages. MCP queries go to the selected server and retrieved text goes to the task's chosen model.

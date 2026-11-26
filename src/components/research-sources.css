@@ -6,6 +6,73 @@
 .mcp-server h4 {
   margin: 0;
 }
+.mcp-connection-count {
+  margin: 0;
+  font-size: 14px;
+  color: var(--ink);
+}
+.mcp-connection-count small,
+.mcp-connection-row summary small {
+  display: block;
+  margin-top: 4px;
+  color: var(--muted);
+  font-size: 12px;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+.mcp-connection-row {
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--surface);
+}
+.mcp-connection-row summary {
+  display: grid;
+  grid-template-columns: 9px minmax(0, 1fr);
+  align-items: baseline;
+  column-gap: 10px;
+  padding: 12px;
+  cursor: pointer;
+}
+.mcp-connection-row summary::before {
+  content: "";
+  width: 6px;
+  height: 6px;
+  border: solid var(--muted);
+  border-width: 1.5px 1.5px 0 0;
+  transform: rotate(45deg);
+}
+.mcp-connection-row[open] summary::before {
+  transform: rotate(135deg);
+}
+.mcp-connection-row summary::-webkit-details-marker {
+  display: none;
+}
+.mcp-connection-title {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 4px 10px;
+  overflow-wrap: anywhere;
+}
+.mcp-connection-row summary small {
+  grid-column: 2;
+}
+.mcp-connection-status {
+  font-size: 12px;
+  color: var(--muted);
+}
+.mcp-connection-status[data-connected="true"] {
+  color: var(--sage-dark);
+}
+.mcp-connection-row > .mcp-server {
+  padding-inline: 12px;
+  overflow-wrap: anywhere;
+}
+.mcp-connection-row summary:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
 .mcp-server {
   border-block-start: 1px solid var(--border, #7775);
   padding-block: 12px;

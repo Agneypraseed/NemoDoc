@@ -62,6 +62,7 @@ import { ConnectionSettings } from "./components/ConnectionSettings";
 import { ConversationPromptSettings } from "./components/ConversationPromptSettings";
 import { AppearanceSettings } from "./components/AppearanceSettings";
 import { WebResearchConnection } from "./components/WebResearchConnection";
+import { McpConnections } from "./components/McpConnections";
 import { NotebookActions } from "./components/NotebookActions";
 import { NotebookLibrary } from "./components/NotebookLibrary";
 import type { AnswerMode } from "./components/AnswerMode";
@@ -331,7 +332,7 @@ export default function App() {
     local: false,
   });
   const [settingsSection, setSettingsSection] = useState<
-    "general" | "search" | "conversation"
+    "general" | "search" | "mcp" | "conversation"
   >("general");
   const [conversationPrompts, setConversationPrompts] =
     useState<ConversationPrompts>(readConversationPrompts);
@@ -3096,18 +3097,21 @@ export default function App() {
       {modal === "settings" && (
         <Modal title="Settings" onClose={() => setModal(null)}>
           <nav className="settings-sections" aria-label="Settings sections">
-            {(["general", "search", "conversation"] as const).map((section) => (
+            {(
+              [
+                ["general", "General"],
+                ["search", "Search"],
+                ["mcp", "MCP servers"],
+                ["conversation", "Conversation"],
+              ] as const
+            ).map(([section, label]) => (
               <button
                 type="button"
                 key={section}
                 aria-pressed={settingsSection === section}
                 onClick={() => setSettingsSection(section)}
               >
-                {section === "general"
-                  ? "General"
-                  : section === "search"
-                    ? "Search"
-                    : "Conversation"}
+                {label}
               </button>
             ))}
           </nav>
@@ -3124,6 +3128,7 @@ export default function App() {
           <div hidden={settingsSection !== "search"}>
             <WebResearchConnection />
           </div>
+          {settingsSection === "mcp" && <McpConnections overview />}
           <div hidden={settingsSection !== "conversation"}>
             <ConversationPromptSettings
               prompts={conversationPrompts}

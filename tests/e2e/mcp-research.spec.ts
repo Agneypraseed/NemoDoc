@@ -122,8 +122,31 @@ test("connect research servers, save a cited comparison and refresh its watch", 
       name: builtins.find((s) => s.id === "huggingface")!.name,
       exact: true,
     });
-    await hub.getByRole("button", { name: "Test connection" }).click();
-    await expect(hub.getByText("Tested", { exact: true })).toBeVisible();
+    const settings = page.getByRole("dialog", { name: "Settings" });
+    const openMcpSettings = async () => {
+      await page.getByRole("button", { name: "Settings", exact: true }).click();
+      await settings
+        .getByRole("button", { name: "MCP servers", exact: true })
+        .click();
+    };
+    await openMcpSettings();
+    await expect(settings.getByText("0 of 2 connected")).toBeVisible();
+    await expect(
+      settings.locator("summary").filter({ hasText: "arXiv" }),
+    ).toContainText("Setup required");
+    const hubRow = settings
+      .locator("summary")
+      .filter({ hasText: "Hugging Face" });
+    await hubRow.click();
+    await settings
+      .getByRole("region", { name: "Hugging Face", exact: true })
+      .getByRole("button", { name: "Test connection" })
+      .click();
+    await expect(settings.getByText("1 of 2 connected")).toBeVisible();
+    await expect(hubRow).toContainText("search_models");
+    await expect(hubRow).toContainText("read_model_card");
+    await settings.getByRole("button", { name: "Close dialog" }).click();
+    await expect(hub.getByText("Connected", { exact: true })).toBeVisible();
     await page.getByRole("button", { name: "Add HTTPS server" }).click();
     const customForm = page.getByRole("form", { name: "MCP server settings" });
     await customForm.getByLabel("Server name").fill("Atlas catalog");
@@ -141,6 +164,12 @@ test("connect research servers, save a cited comparison and refresh its watch", 
     await expect(
       custom.getByRole("button", { name: "Save tool permissions" }),
     ).toBeDisabled();
+    await openMcpSettings();
+    await expect(settings.getByText("2 of 3 connected")).toBeVisible();
+    await expect(
+      settings.locator("summary").filter({ hasText: "Atlas catalog" }),
+    ).toContainText("read_record");
+    await settings.getByRole("button", { name: "Close dialog" }).click();
     await page.getByRole("button", { name: "Research", exact: true }).click();
     const form = page.getByRole("form", { name: "New agent task" });
     await form.getByRole("button", { name: "One agent", exact: true }).click();
