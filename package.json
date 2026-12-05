@@ -22,7 +22,7 @@
     "db:import": "tsx scripts/workspace-db.ts import",
     "eval:live": "tsx scripts/evaluate-workflows.ts",
     "demo:workflows": "node scripts/record-workflows.mjs",
-    "lint": "node scripts/check-boundaries.mjs && node --test scripts/check-boundaries.test.mjs",
+    "lint": "node scripts/check-boundaries.mjs && node scripts/check-repository.mjs && node --test scripts/check-boundaries.test.mjs scripts/check-repository.test.mjs",
     "verify": "npm run lint && npm run check && npm test && npm run build",
     "verify:agents": "node scripts/verify-agents.mjs",
     "verify:research:live": "npm run build && playwright test --config playwright.research-live.config.ts"

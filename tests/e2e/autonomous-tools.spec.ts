@@ -18,7 +18,7 @@ import type { AgentRun } from "../../src/agent-types.ts";
 
 const publicURL = "https://93.184.216.34/tool-guide";
 for (const live of [false, true]) {
-  test(`${live ? "real Nemotron" : "fixture"} autonomous tools read approved files, research public pages and create audited output`, async ({
+  test(`${live ? "real Nemotron @live" : "fixture"} autonomous tools read approved files, research public pages and create audited output`, async ({
     browser,
   }, testInfo) => {
     test.skip(

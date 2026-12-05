@@ -45,6 +45,7 @@ export function saveAnswerToNotes(
     answer.role !== "assistant" ||
     !answer.content.trim() ||
     answer.incomplete ||
+    answer.cancelled ||
     answer.savedToNotes
   )
     return;

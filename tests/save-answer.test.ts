@@ -169,6 +169,17 @@ test("unfinished answers and invalid source pages cannot become saved evidence",
   );
 });
 
+test("a restored cancelled answer with retained text cannot be appended to Notes", () => {
+  const messages: Message[] = [
+    { id: "q", role: "user", content: "Question" },
+    { id: "a", role: "assistant", content: "Retained text", cancelled: true },
+  ];
+  assert.equal(
+    saveAnswerToNotes("My existing notes", messages, "a", sources),
+    undefined,
+  );
+});
+
 const editMessages: Message[] = [
   { id: "q", role: "user", content: "Explain attention" },
   {

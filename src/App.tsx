@@ -2617,19 +2617,21 @@ export default function App() {
                                     <RefreshCw size={14} />
                                     <span>Regenerate</span>
                                   </button>
-                                  <button
-                                    type="button"
-                                    className="save-answer"
-                                    disabled={m.savedToNotes}
-                                    onClick={() => saveAnswer(m.id)}
-                                  >
-                                    <Check size={14} />
-                                    <span>
-                                      {m.savedToNotes
-                                        ? "Saved"
-                                        : "Add to Notes"}
-                                    </span>
-                                  </button>
+                                  {!m.cancelled && (
+                                    <button
+                                      type="button"
+                                      className="save-answer"
+                                      disabled={m.savedToNotes}
+                                      onClick={() => saveAnswer(m.id)}
+                                    >
+                                      <Check size={14} />
+                                      <span>
+                                        {m.savedToNotes
+                                          ? "Saved"
+                                          : "Add to Notes"}
+                                      </span>
+                                    </button>
+                                  )}
                                   <button
                                     type="button"
                                     onClick={() =>
@@ -2645,6 +2647,7 @@ export default function App() {
                               !passageNote &&
                               m.content.trim() &&
                               !m.incomplete &&
+                              !m.cancelled &&
                               m.id !== streamingMessageId && (
                                 <button
                                   type="button"
