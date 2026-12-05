@@ -134,3 +134,71 @@ test("interrupted answer stays unsaveable after reload and backup restore", asyn
     0,
   );
 });
+test("restored cancelled passage keeps recovery actions without offering Save to Notes", async ({
+  page,
+}) => {
+  await page.goto("/app");
+  await expect(
+    page.getByRole("button", { name: "Chat", exact: true }),
+  ).toBeVisible();
+  await page.evaluate(async () => {
+    const database = await new Promise<IDBDatabase>((resolve, reject) => {
+      const request = indexedDB.open("nemodoc", 2);
+      request.onsuccess = () => resolve(request.result);
+      request.onerror = () => reject(request.error);
+    });
+    await new Promise<void>((resolve, reject) => {
+      const transaction = database.transaction("notebooks", "readwrite");
+      const store = transaction.objectStore("notebooks");
+      const request = store.get("welcome");
+      request.onsuccess = () => {
+        const messages = [
+          {
+            id: "passage-question",
+            role: "user",
+            content: "Explain this passage",
+          },
+          {
+            id: "cancelled-passage",
+            role: "assistant",
+            content: "Partial answer",
+            cancelled: true,
+          },
+        ];
+        store.put({
+          ...request.result,
+          messages,
+          passageNotes: [
+            {
+              id: "passage",
+              sourceId: "sample-paper",
+              page: 1,
+              quote: "Evidence",
+              rects: [],
+              question: messages[0].content,
+              answerMode: "quick",
+              model: "fixture-nemotron",
+              messages,
+              createdAt: 1,
+              topic: true,
+            },
+          ],
+        });
+      };
+      transaction.oncomplete = () => resolve();
+      transaction.onerror = () => reject(transaction.error);
+    });
+    database.close();
+  });
+  await page.reload();
+  await page.getByRole("button", { name: "Chat", exact: true }).click();
+  const answer = page.locator("#chat-message-cancelled-passage");
+  await expect(answer.getByText("Partial answer", { exact: true })).toBeVisible();
+  await expect(
+    answer.getByRole("button", { name: "Add to Notes" }),
+  ).toHaveCount(0);
+  await expect(
+    answer.getByRole("button", { name: "Regenerate" }),
+  ).toBeEnabled();
+  await expect(answer.getByRole("button", { name: "Copy" })).toBeEnabled();
+});

@@ -52,6 +52,7 @@ import { citationMarkdown, usesCitation } from "./lib/citations";
 import { exportNotebookNotes } from "./lib/notes-export";
 import {
   editNotebookAnswer,
+  isCompletedAssistantAnswer,
   saveAnswerToNotes,
   updateStreamedAnswer,
 } from "./lib/save-answer";
@@ -2617,7 +2618,7 @@ export default function App() {
                                     <RefreshCw size={14} />
                                     <span>Regenerate</span>
                                   </button>
-                                  {!m.cancelled && (
+                                  {isCompletedAssistantAnswer(m) && (
                                     <button
                                       type="button"
                                       className="save-answer"
@@ -2643,11 +2644,8 @@ export default function App() {
                                   </button>
                                 </div>
                               )}
-                            {m.role === "assistant" &&
+                            {isCompletedAssistantAnswer(m) &&
                               !passageNote &&
-                              m.content.trim() &&
-                              !m.incomplete &&
-                              !m.cancelled &&
                               m.id !== streamingMessageId && (
                                 <button
                                   type="button"

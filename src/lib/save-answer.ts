@@ -6,6 +6,17 @@ export interface SavedAnswer {
   messages: Message[];
 }
 
+export function isCompletedAssistantAnswer(
+  answer: Message | undefined,
+): answer is Message {
+  return (
+    answer?.role === "assistant" &&
+    !!answer.content.trim() &&
+    !answer.incomplete &&
+    !answer.cancelled
+  );
+}
+
 /** Keep locally persisted message metadata when a streaming snapshot arrives. */
 export function updateStreamedAnswer(
   current: Message[],
@@ -40,15 +51,7 @@ export function saveAnswerToNotes(
 ): SavedAnswer | undefined {
   const answerIndex = messages.findIndex((message) => message.id === answerId);
   const answer = messages[answerIndex];
-  if (
-    !answer ||
-    answer.role !== "assistant" ||
-    !answer.content.trim() ||
-    answer.incomplete ||
-    answer.cancelled ||
-    answer.savedToNotes
-  )
-    return;
+  if (!isCompletedAssistantAnswer(answer) || answer.savedToNotes) return;
 
   const question = messages
     .slice(0, answerIndex)
