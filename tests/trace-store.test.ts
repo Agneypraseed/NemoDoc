@@ -164,6 +164,7 @@ test("trace spool is redacted, incrementally readable, measurable, and restart s
       attempt: 1,
     });
     await model.event("model.request", {
+      configuredModel: "nvidia/test-nemotron",
       url: "https://gateway.example/v1/chat/completions",
       request: {
         messages: [
@@ -180,7 +181,7 @@ test("trace spool is redacted, incrementally readable, measurable, and restart s
       result: { excerpt: "The approved page excerpt is retained locally." },
     });
     await model.event("model.response", {
-      httpStatus: 200,
+      status: 200,
       returnedModel: "nvidia/test-nemotron",
       requestId: "req-fixture",
       finishReason: "stop",
@@ -238,6 +239,9 @@ test("trace spool is redacted, incrementally readable, measurable, and restart s
     assert.equal(metrics.interruptionRate, 0);
     assert.equal(metrics.promptTokens, 41);
     assert.equal(metrics.completionTokens, 17);
+    const dashboard = await store.dashboard("trace-fixture", 0, Date.now());
+    assert.equal(dashboard.traces[0].models[0].model, "nvidia/test-nemotron");
+    assert.equal(dashboard.traces[0].models[0].promptTokens, 41);
     assert.equal(log.mock.callCount(), 9);
 
     const interruptedId = randomUUID();

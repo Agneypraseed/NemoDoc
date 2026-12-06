@@ -1,5 +1,5 @@
 import type { Citation, Message, Source } from "../types";
-import { usesCitation } from "./citations";
+import { citedExcerpts } from "./citations";
 export const wantsPages = (question: string) =>
   /\b(show|return|give|display|attach|send)\b[^\n]*\b(pages?|slides?)\b/i.test(
     question,
@@ -58,13 +58,8 @@ export function supportingPages(message: Message, sources: Source[]) {
     string,
     { citation: Citation; source?: Source; excerpts: string[]; error?: string }
   >();
-  for (const c of message.citations ?? []) {
-    if (
-      !Number.isInteger(c.id) ||
-      c.id < 1 ||
-      !usesCitation(message.content, c, message.citations ?? [])
-    )
-      continue;
+  for (const c of citedExcerpts(message.content, message.citations ?? [])) {
+    if (!Number.isInteger(c.id) || c.id < 1) continue;
     const key = `${c.sourceId}:${c.page}`;
     const source = sources.find((s) => s.id === c.sourceId);
     const page = source?.pages[c.page - 1];

@@ -368,8 +368,11 @@ export class WebResearch {
       retrievedAt: Date.now(),
     };
   }
-  private checkResponse(raw: any) {
-    if (!raw || raw.success === false)
+  private checkResponse(raw: unknown) {
+    if (
+      !raw ||
+      (typeof raw === "object" && "success" in raw && raw.success === false)
+    )
       throw new Error(
         "The provider could not complete this request. Check your key and account credits.",
       );

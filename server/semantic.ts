@@ -2,8 +2,16 @@ import { createHash } from "node:crypto";
 import { retrieve, type Excerpt, type InputSource } from "./retrieval.ts";
 import { providerJSON, type RuntimeSettings } from "./settings.ts";
 import { providerKind } from "./providers.ts";
+import { jsonItems, jsonRecord } from "./model-transport.ts";
 
 const vectorCacheLimit = 12000;
+const validVector = (value: unknown): value is number[] => {
+  const items = jsonItems(value);
+  return (
+    items.length > 0 &&
+    items.every((n) => typeof n === "number" && Number.isFinite(n))
+  );
+};
 
 export function chunks(sources: InputSource[]): Excerpt[] {
   const result: Excerpt[] = [];
@@ -102,27 +110,21 @@ export class SemanticRetriever {
         signal,
         "embedding",
       );
-      if (!Array.isArray(data.data) || data.data.length !== batch.length)
+      const entries = jsonItems(jsonRecord(data).data).map(jsonRecord);
+      if (entries.length !== batch.length)
         throw new Error("The embedding endpoint returned an incomplete index.");
-      if (
-        new Set(data.data.map((entry: any) => entry.index)).size !==
-        batch.length
-      )
+      if (new Set(entries.map((entry) => entry.index)).size !== batch.length)
         throw new Error(
           "The embedding endpoint returned duplicate vector indexes.",
         );
-      for (const entry of data.data) {
-        if (
-          !Number.isInteger(entry.index) ||
-          !batch[entry.index] ||
-          !Array.isArray(entry.embedding) ||
-          !entry.embedding.length ||
-          !entry.embedding.every(
-            (n: unknown) => typeof n === "number" && Number.isFinite(n),
-          )
-        )
+      for (const { index, embedding } of entries) {
+        const item =
+          typeof index === "number" && Number.isInteger(index)
+            ? batch[index]
+            : undefined;
+        if (!item || !validVector(embedding))
           throw new Error("The embedding endpoint returned invalid vectors.");
-        vectors.set(batch[entry.index][0], entry.embedding);
+        vectors.set(item[0], embedding);
       }
     }
     const query = await providerJSON(
@@ -140,12 +142,8 @@ export class SemanticRetriever {
       signal,
       "embedding",
     );
-    const vector = query.data?.[0]?.embedding;
-    if (
-      !Array.isArray(vector) ||
-      !vector.length ||
-      !vector.every((n: unknown) => typeof n === "number" && Number.isFinite(n))
-    )
+    const vector = jsonRecord(jsonItems(jsonRecord(query).data)[0]).embedding;
+    if (!validVector(vector))
       throw new Error("The query embedding is invalid.");
     let invalidDimensions = false;
     for (const [key, embedded] of vectors) {
@@ -188,23 +186,25 @@ export class SemanticRetriever {
         signal,
         "rerank",
       );
-      const rankings = data.rankings ?? data.results;
+      const result = jsonRecord(data);
+      const rankings = jsonItems(result.rankings ?? result.results).map(
+        jsonRecord,
+      );
       if (
-        !Array.isArray(rankings) ||
         !rankings.length ||
-        new Set(rankings.map((r) => r.index)).size !== rankings.length ||
-        rankings.some(
-          (r) =>
-            !Number.isInteger(r.index) ||
-            !selected[r.index] ||
-            !Number.isFinite(r.logit ?? r.relevance_score),
-        )
+        new Set(rankings.map((r) => r.index)).size !== rankings.length
       )
         throw new Error("The reranker returned an invalid result.");
-      selected = rankings.map((r) => ({
-        ...selected[r.index],
-        score: r.logit ?? r.relevance_score ?? 0,
-      }));
+      selected = rankings.map(({ index, logit, relevance_score }) => {
+        const passage =
+          typeof index === "number" && Number.isInteger(index)
+            ? selected[index]
+            : undefined;
+        const score = logit ?? relevance_score;
+        if (!passage || typeof score !== "number" || !Number.isFinite(score))
+          throw new Error("The reranker returned an invalid result.");
+        return { ...passage, score };
+      });
     }
     // Include a representative spread for overview questions, not just the closest passage.
     const overview = /summari[sz]e|overview|key ideas|study guide/i.test(

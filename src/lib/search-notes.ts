@@ -1,13 +1,14 @@
 import type { Annotation, Notebook } from "../types";
 import { passageTitle } from "./passage-label";
-import { usesCitation } from "./citations";
+import { citedExcerpts } from "./citations";
+import { isCompletedAssistantAnswer } from "./save-answer";
 
 export interface SearchNote {
   id: string;
   title: string;
   text: string;
   kind: "answer" | "passage" | "highlight" | "notebook";
-  references?: {sourceId:string;page:number}[];
+  references?: { sourceId: string; page: number }[];
   tags?: string[];
   savedAt?: number;
   updatedAt?: number;
@@ -30,13 +31,7 @@ export function searchableNotes(
   const passageIds = new Set<string>();
   for (const note of notebook.passageNotes ?? []) {
     note.messages.forEach((message) => passageIds.add(message.id));
-    const answers = note.messages.filter(
-      (message) =>
-        message.role === "assistant" &&
-        !message.incomplete &&
-        !message.cancelled &&
-        message.content.trim(),
-    );
+    const answers = note.messages.filter(isCompletedAssistantAnswer);
     if (answers.length)
       result.push({
         id: note.id,
@@ -47,17 +42,14 @@ export function searchableNotes(
           ...answers.map((answer) => answer.content),
         ].join("\n\n"),
         kind: "passage",
-        references: [{sourceId:note.sourceId,page:note.page}],
+        references: [{ sourceId: note.sourceId, page: note.page }],
         savedAt: note.createdAt,
       });
   }
   notebook.messages.forEach((message, index) => {
     if (
-      message.role !== "assistant" ||
+      !isCompletedAssistantAnswer(message) ||
       !message.savedToNotes ||
-      message.incomplete ||
-      message.cancelled ||
-      !message.content.trim() ||
       passageIds.has(message.id)
     )
       return;
@@ -72,7 +64,9 @@ export function searchableNotes(
       text: `${question}\n\n${message.content}`,
       kind: "answer",
       savedAt: message.savedAt,
-      references: (message.citations??[]).filter(c=>usesCitation(message.content,c,message.citations??[])).map(c=>({sourceId:c.sourceId,page:c.page})),
+      references: citedExcerpts(message.content, message.citations ?? []).map(
+        ({ sourceId, page }) => ({ sourceId, page }),
+      ),
     });
   });
   for (const annotation of annotations) {
@@ -85,7 +79,7 @@ export function searchableNotes(
         title: annotation.quote || "Annotation",
         text,
         kind: "highlight",
-        references: [{sourceId:annotation.sourceId,page:annotation.page}],
+        references: [{ sourceId: annotation.sourceId, page: annotation.page }],
         tags: annotation.tags,
         savedAt: annotation.createdAt,
       });

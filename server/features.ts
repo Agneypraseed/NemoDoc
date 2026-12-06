@@ -2,6 +2,7 @@ import { studyFocusSchema } from "../src/study-progress-types.ts";
 import type express from "express";
 import { z } from "zod";
 import { providerJSON, parseJSON, type SettingsStore } from "./settings.ts";
+import { modelChoices, modelText } from "./model-transport.ts";
 import type { SemanticRetriever } from "./semantic.ts";
 import { chatOptions, providerKind } from "./providers.ts";
 import { retrieve } from "./retrieval.ts";
@@ -22,7 +23,9 @@ export const sourcesSchema = z
     z.object({
       id: z.string().max(MAX_SOURCE_ID_LENGTH),
       name: z.string().max(MAX_SOURCE_NAME_LENGTH),
-      pages: z.array(z.string().max(MAX_PAGE_TEXT_LENGTH)).max(MAX_SOURCE_PAGES),
+      pages: z
+        .array(z.string().max(MAX_PAGE_TEXT_LENGTH))
+        .max(MAX_SOURCE_PAGES),
     }),
   )
   .min(1)
@@ -99,7 +102,7 @@ export function registerFeatures(
 ) {
   const jsonRoute = (
     path: string,
-    run: (body: any, signal: AbortSignal) => Promise<unknown>,
+    run: (body: unknown, signal: AbortSignal) => Promise<unknown>,
   ) =>
     app.post(path, async (req, res) => {
       const controller = new AbortController();
@@ -231,7 +234,7 @@ export function registerFeatures(
       signal,
       "vision",
     );
-    const content = data.choices?.[0]?.message?.content;
+    const content = modelText(modelChoices(data)[0]);
     if (typeof content !== "string" || !content.trim())
       throw new Error("The vision model returned no answer.");
     return { content, model: settings.visionModel };
@@ -280,7 +283,7 @@ export function registerFeatures(
           .max(2000)
           .default([]),
       })
-      .parse(parseJSON(data.choices?.[0]?.message?.content ?? ""));
+      .parse(parseJSON(modelText(modelChoices(data)[0]) ?? ""));
     if (!parsed.text.trim())
       throw new Error("No readable text was found on this page.");
     return parsed;
@@ -389,7 +392,7 @@ export function registerFeatures(
       signal,
     );
     const parsed = outputSchema.safeParse(
-      parseJSON(data.choices?.[0]?.message?.content ?? ""),
+      parseJSON(modelText(modelChoices(data)[0]) ?? ""),
     );
     if (!parsed.success)
       throw new Error(

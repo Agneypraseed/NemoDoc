@@ -1,4 +1,5 @@
-import { usesCitation } from "./citations";
+import { citedExcerpts } from "./citations";
+import { isCompletedAssistantAnswer } from "./save-answer";
 import { passageTitle } from "./passage-label";
 import type {
   Annotation,
@@ -25,21 +26,13 @@ function sourceLabel(source: ExportSource | undefined, page: number) {
   return `\`${name.replaceAll("`", "'")}\` · ${kind} ${page}`;
 }
 
-function citationsFor(message: Message) {
-  return (message.citations ?? []).filter((citation) =>
-    usesCitation(message.content, citation, message.citations ?? []),
-  );
-}
-
 function appendAnswer(
   lines: string[],
   message: Message,
   sources: Map<string, ExportSource>,
 ) {
-  if (!message.content.trim() || message.incomplete || message.cancelled)
-    return;
   lines.push(message.content.trim());
-  const references = citationsFor(message);
+  const references = citedExcerpts(message.content, message.citations ?? []);
   const citations = references.filter((c) => {
     const source = sources.get(c.sourceId);
     return (
@@ -95,8 +88,7 @@ function appendPassageNote(
       question = (message.originalPrompt ?? message.content).trim() || question;
       continue;
     }
-    if (!message.content.trim() || message.incomplete || message.cancelled)
-      continue;
+    if (!isCompletedAssistantAnswer(message)) continue;
     if (question) lines.push(`**${question}**`, "");
     appendAnswer(lines, message, sources);
     wroteAnswer = true;
@@ -124,12 +116,9 @@ export function exportNotebookNotes(
   );
   const savedAnswers = notebook.messages.flatMap((message, index) => {
     if (
-      message.role !== "assistant" ||
+      !isCompletedAssistantAnswer(message) ||
       !message.savedToNotes ||
-      passageMessageIds.has(message.id) ||
-      !message.content.trim() ||
-      message.incomplete ||
-      message.cancelled
+      passageMessageIds.has(message.id)
     )
       return [];
     return [

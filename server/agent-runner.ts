@@ -16,12 +16,10 @@ import type { z } from "zod";
 type Response = z.infer<typeof agentResponseSchema>;
 export type AgentMessage = Response["choices"][number]["message"];
 export type AgentToolCall = NonNullable<AgentMessage["tool_calls"]>[number];
-export interface ChatMessage {
-  role: "system" | "user" | "assistant" | "tool";
-  content: string | null;
-  tool_calls?: AgentToolCall[];
-  tool_call_id?: string;
-}
+export type ChatMessage =
+  | { role: "system" | "user"; content: string | null }
+  | { role: "assistant"; content: string | null; tool_calls?: AgentToolCall[] }
+  | { role: "tool"; content: string | null; tool_call_id: string };
 export interface AgentToolDefinition {
   type: string;
   function: { name: string; description: string; parameters: object };
@@ -48,7 +46,7 @@ function inputItems(messages: ChatMessage[]): AgentInputItem[] {
         {
           type: "function_call_result",
           name: "",
-          callId: message.tool_call_id!,
+          callId: message.tool_call_id,
           status: "completed",
           output: message.content ?? "",
         },

@@ -25,7 +25,7 @@ import type { WebResearch } from "./web-research.ts";
 import { runTextAgent, type ChatMessage } from "../agent-runner.ts";
 import { chatOptions } from "../providers.ts";
 import { ResearchModels } from "./model-routing.ts";
-import type { ModelRequestObserver } from "../model-observer.ts";
+import { traceModelObserver } from "../model-observer.ts";
 const orderedRefs = (refs: { sourceId: string; page: number }[]) =>
   [...new Map(refs.map((r) => [JSON.stringify(r), r])).values()].sort((a, b) =>
     a.sourceId < b.sourceId
@@ -338,18 +338,7 @@ export class WorkspaceService {
       "planning",
       { attributes: { model: request.model, plannerModel: planner } },
     );
-    const observer: ModelRequestObserver | undefined = planningSpan
-      ? {
-          onRequest: ({ url, model, body }) =>
-            planningSpan.event("model.request", { url, model, body }),
-          onResponse: (result) =>
-            planningSpan.event(
-              "model.response",
-              result as unknown as Record<string, unknown>,
-            ),
-          onError: (error) => planningSpan.event("model.error", { error }),
-        }
-      : undefined;
+    const observer = traceModelObserver(planningSpan);
     try {
       const message = await runTextAgent({
         name: "Research team planner",

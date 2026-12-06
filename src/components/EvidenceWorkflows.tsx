@@ -1,4 +1,4 @@
-import { AgentActivityFeed } from "./AgentActivityFeed";
+import { AgentActivityFeed, useTraceActivity } from "./AgentActivityFeed";
 import { useEffect, useRef, useState } from "react";
 import MathMarkdown from "./MathMarkdown";
 import {
@@ -24,13 +24,7 @@ import type {
   WorkflowRun,
 } from "../workspace-types";
 import type { AgentActivityStatus } from "../agent-monitor-types";
-import type {
-  TraceDetail,
-  TraceEvent,
-  TraceMetrics,
-  TraceSummary,
-  TraceEventPage,
-} from "../trace-types";
+import type { TraceMetrics, TraceSummary } from "../trace-types";
 import { activityLabels } from "../lib/agent-activity";
 import { ResearchInstructions } from "./ResearchInstructions";
 import { researchLimits } from "../workspace-types";
@@ -94,9 +88,12 @@ export function EvidenceWorkflows({
       diagnostics.current.scrollIntoView({ block: "start" });
     }
   }, [inspectionTraceId]);
-  const [traceDetail, setTraceDetail] = useState<TraceDetail>();
-  const [traceEvents, setTraceEvents] = useState<TraceEvent[]>([]);
-  const [traceCursor, setTraceCursor] = useState(0);
+  const {
+    detail: traceDetail,
+    page: tracePage,
+    error: traceError,
+    retry: retryTrace,
+  } = useTraceActivity({ notebookId, traceId: selectedTraceId || undefined });
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const refresh = async () => {
@@ -175,62 +172,6 @@ export function EvidenceWorkflows({
       controller.abort();
     };
   }, [notebookId]);
-  useEffect(() => {
-    if (!selectedTraceId) {
-      setTraceEvents([]);
-      setTraceDetail(undefined);
-      setTraceCursor(0);
-      return;
-    }
-    const controller = new AbortController();
-    let cursor = 0;
-    let busyPolling = false;
-    setTraceEvents([]);
-    setTraceDetail(undefined);
-    setTraceCursor(0);
-    const update = async () => {
-      if (busyPolling) return;
-      busyPolling = true;
-      try {
-        const base = `${root}/${encodeURIComponent(notebookId)}/traces/${encodeURIComponent(selectedTraceId)}`;
-        const [detail, page] = await Promise.all([
-          apiJSON<TraceDetail>(base, undefined, controller.signal),
-          apiJSON<{
-            events: TraceEvent[];
-            nextCursor: number;
-            hasMore: boolean;
-          }>(
-            `${base}/events?after=${cursor}&limit=200`,
-            undefined,
-            controller.signal,
-          ),
-        ]);
-        if (controller.signal.aborted) return;
-        setTraceDetail(detail);
-        if (page.events.length)
-          setTraceEvents((current) => {
-            const known = new Set(current.map((event) => event.eventId));
-            return [
-              ...current,
-              ...page.events.filter((event) => !known.has(event.eventId)),
-            ];
-          });
-        cursor = page.nextCursor;
-        setTraceCursor(cursor);
-      } catch (cause) {
-        if ((cause as Error).name !== "AbortError")
-          setError((cause as Error).message);
-      } finally {
-        busyPolling = false;
-      }
-    };
-    void update();
-    const timer = setInterval(update, 1500);
-    return () => {
-      clearInterval(timer);
-      controller.abort();
-    };
-  }, [notebookId, selectedTraceId]);
   const act = async (fn: () => Promise<unknown>) => {
     setBusy(true);
     setError("");
@@ -600,6 +541,14 @@ export function EvidenceWorkflows({
                   ))}
                 </select>
               </label>
+              {traceError && (
+                <p className="form-error" role="alert">
+                  {traceError}{" "}
+                  <button type="button" onClick={retryTrace}>
+                    Retry trace
+                  </button>
+                </p>
+              )}
               {traceDetail && (
                 <>
                   <div className="trace-detail-heading">
@@ -640,10 +589,10 @@ export function EvidenceWorkflows({
                   </details>
                   <details className="trace-event-list">
                     <summary>
-                      Persisted event timeline · {traceEvents.length} events ·
-                      cursor {traceCursor}
+                      Persisted event timeline · {tracePage?.events.length ?? 0}{" "}
+                      events · cursor {tracePage?.nextCursor ?? 0}
                     </summary>
-                    {traceEvents.map((event) => (
+                    {tracePage?.events.map((event) => (
                       <details className="trace-event" key={event.eventId}>
                         <summary>
                           {event.sequence} · {event.type.replaceAll(".", " · ")}{" "}

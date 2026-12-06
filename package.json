@@ -22,7 +22,7 @@
     "db:import": "tsx scripts/workspace-db.ts import",
     "eval:live": "tsx scripts/evaluate-workflows.ts",
     "demo:workflows": "node scripts/record-workflows.mjs",
-    "lint": "node scripts/check-boundaries.mjs && node scripts/check-repository.mjs && node --test scripts/check-boundaries.test.mjs scripts/check-repository.test.mjs",
+    "lint": "node scripts/check-boundaries.mjs && node scripts/check-repository.mjs && node --test scripts/check-boundaries.test.mjs scripts/check-repository.test.mjs && eslint src server",
     "verify": "npm run lint && npm run check && npm test && npm run build",
     "verify:agents": "node scripts/verify-agents.mjs",
     "verify:research:live": "npm run build && playwright test --config playwright.research-live.config.ts"
@@ -71,10 +71,12 @@
     "@types/smtp-server": "^3.5.13",
     "@vitejs/plugin-react": "^5.1.0",
     "concurrently": "^9.2.1",
+    "eslint": "^10.16.0",
     "prettier": "^3.9.9",
     "selfsigned": "^5.5.0",
     "smtp-server": "^3.19.21",
     "typescript": "^5.9.3",
+    "typescript-eslint": "^8.74.0",
     "vite": "^7.2.2"
   }
 }

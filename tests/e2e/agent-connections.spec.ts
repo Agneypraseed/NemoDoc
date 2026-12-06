@@ -18,7 +18,7 @@ test("open model reads approved notebook notes and previews email before deliver
       baseUrl: "https://api.tokenfactory.nebius.com/v1",
       model: "nvidia/test-nemotron",
     },
-    (async (url, init) => {
+    (async (_url, init) => {
       const body = JSON.parse(String(init?.body));
       const results = body.messages.filter((m: any) => m.role === "tool");
       let message;

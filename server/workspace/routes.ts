@@ -67,7 +67,7 @@ export function registerWorkspace(
     traces: options.traces,
     ready,
   };
-  const route = (url: string, action: (body: any) => Promise<unknown>) =>
+  const route = (url: string, action: (body: unknown) => Promise<unknown>) =>
     app.post(url, async (req, res) => {
       try {
         await ready;

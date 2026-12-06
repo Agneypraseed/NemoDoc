@@ -7,10 +7,6 @@
   font-synthesis: none;
   text-rendering: optimizeLegibility;
   -webkit-font-smoothing: antialiased;
-  --accent: #6261d5;
-  --muted: #8c8d9b;
-  --line: #e8e9ef;
-  --ease: cubic-bezier(0.23, 1, 0.32, 1);
 }
 * {
   box-sizing: border-box;

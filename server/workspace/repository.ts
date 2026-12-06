@@ -268,6 +268,14 @@ const entityTables = {
   outbox: "workspace_email_outbox",
   receipts: "workspace_approvals",
 } as const;
+type EntityKind = keyof typeof entityTables;
+type EntityRow<K extends EntityKind = EntityKind> = WorkspaceState[K][number];
+type EntityEntry = {
+  [K in EntityKind]: { kind: K; value: EntityRow<K> };
+}[EntityKind];
+const entityKinds = Object.keys(entityTables) as EntityKind[];
+const entityId = (value: EntityRow) => ("key" in value ? value.key : value.id);
+
 export class PostgresWorkspaceRepository implements WorkspaceRepository {
   readonly kind = "postgres" as const;
   readonly pool: Pool;
@@ -454,31 +462,48 @@ export class PostgresWorkspaceRepository implements WorkspaceRepository {
             .map((r) => ({ sourceId: r.source_id, page: r.page })),
         })),
     }));
-    for (const [key, table] of Object.entries(entityTables))
-      (state as any)[key] = (
-        await client.query(
-          `SELECT payload FROM ${table} WHERE notebook_id=$1 ORDER BY id`,
-          [id],
-        )
-      ).rows.map((r) => r.payload);
+    const loadEntities = async <K extends EntityKind>(key: K) => {
+      const { rows } = await client.query<{ payload: EntityRow<K> }>(
+        `SELECT payload FROM ${entityTables[key]} WHERE notebook_id=$1 ORDER BY id`,
+        [id],
+      );
+      state[key] = rows.map((row) => row.payload) as WorkspaceState[K];
+    };
+    for (const key of entityKinds) await loadEntities(key);
     state.runs.sort(
       (a, b) => b.createdAt - a.createdAt || a.id.localeCompare(b.id),
     );
     return state;
   }
-  async read(id: string) {
+  private async inTransaction<T>(
+    mode: "read" | "write",
+    work: (client: PoolClient) => Promise<T>,
+  ): Promise<T> {
     const c = await this.pool.connect();
+    let discard = false;
     try {
-      await c.query("BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY");
-      const state = await this.load(c, id);
+      await c.query(
+        mode === "read"
+          ? "BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY"
+          : "BEGIN",
+      );
+      const result = await work(c);
       await c.query("COMMIT");
-      return state;
-    } catch (e) {
-      await c.query("ROLLBACK");
-      throw e;
+      return result;
+    } catch (error) {
+      try {
+        await c.query("ROLLBACK");
+      } catch {
+        discard = true;
+      }
+      throw error;
     } finally {
-      c.release();
+      c.release(discard);
     }
+  }
+
+  read(id: string) {
+    return this.inTransaction("read", (client) => this.load(client, id));
   }
   async readRunContext(
     id: string,
@@ -505,11 +530,9 @@ export class PostgresWorkspaceRepository implements WorkspaceRepository {
       }),
     };
   }
-  async readActivity(id: string): Promise<WorkspaceActivity> {
+  readActivity(id: string): Promise<WorkspaceActivity> {
     // Dashboard polling must not load approved PDF pages, notes or quiz answers.
-    const c = await this.pool.connect();
-    try {
-      await c.query("BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY");
+    return this.inTransaction("read", async (c) => {
       const runs = (
         await c.query(
           "SELECT payload FROM workspace_runs WHERE notebook_id=$1 ORDER BY created_at DESC,id LIMIT 50",
@@ -529,14 +552,8 @@ export class PostgresWorkspaceRepository implements WorkspaceRepository {
           [id, ids],
         )
       ).rows.map((row) => row.payload) as WorkspaceState["outbox"];
-      await c.query("COMMIT");
       return { runs, proposals, outbox };
-    } catch (e) {
-      await c.query("ROLLBACK");
-      throw e;
-    } finally {
-      c.release();
-    }
+    });
   }
   private async persist(
     c: PoolClient,
@@ -617,20 +634,21 @@ export class PostgresWorkspaceRepository implements WorkspaceRepository {
       }
     }
     // Update only changed lifecycle records. Snapshot text is not rewritten for each model step.
-    for (const [key, table] of Object.entries(entityTables)) {
-      const retained = (s as any)[key].map((v: any) =>
-        key === "receipts" ? v.key : v.id,
+    for (const kind of entityKinds) {
+      const table = entityTables[kind];
+      const values = s[kind];
+      const previousById = new Map(
+        previous[kind].map((value) => [entityId(value), JSON.stringify(value)]),
       );
       await c.query(
         `DELETE FROM ${table} WHERE notebook_id=$1 AND NOT(id=ANY($2::text[]))`,
-        [n, retained],
+        [n, values.map(entityId)],
       );
-      for (const value of (s as any)[key]) {
+      for (const entry of values) {
+        // The entity kind and value come from the same indexed state field.
+        const { kind: key, value } = { kind, value: entry } as EntityEntry;
         const data = JSON.stringify(value);
-        const old = (previous as any)[key].find((v: any) =>
-          key === "receipts" ? v.key === value.key : v.id === value.id,
-        );
-        if (old && JSON.stringify(old) === data) continue;
+        if (previousById.get(entityId(value)) === data) continue;
         if (key === "runs") {
           await c.query(
             `INSERT INTO ${table} VALUES($1,$2,$3,$4,$5) ON CONFLICT(notebook_id,id) DO UPDATE SET status=excluded.status,payload=excluded.payload`,
@@ -673,10 +691,8 @@ export class PostgresWorkspaceRepository implements WorkspaceRepository {
       }
     }
   }
-  async transaction<T>(id: string, action: (s: WorkspaceState) => T) {
-    const c = await this.pool.connect();
-    try {
-      await c.query("BEGIN");
+  transaction<T>(id: string, action: (s: WorkspaceState) => T) {
+    return this.inTransaction("write", async (c) => {
       await c.query("SELECT pg_advisory_xact_lock(hashtextextended($1,0))", [
         id,
       ]);
@@ -684,14 +700,8 @@ export class PostgresWorkspaceRepository implements WorkspaceRepository {
       const previous = structuredClone(s);
       const result = action(s);
       await this.persist(c, s, previous);
-      await c.query("COMMIT");
-      return structuredClone(result);
-    } catch (e) {
-      await c.query("ROLLBACK");
-      throw e;
-    } finally {
-      c.release();
-    }
+      return result;
+    }).then((result) => structuredClone(result));
   }
   async queryNotes(id: string, scope: QueryScope, f: NotesQuery) {
     const rows = (

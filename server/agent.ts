@@ -14,6 +14,7 @@ import {
 import {
   agentResponseSchema as responseSchema,
   modelSaveResponseSchema,
+  probeFunctionTools,
 } from "./agent-response.ts";
 import type express from "express";
 import { createHash, randomUUID } from "node:crypto";
@@ -46,7 +47,8 @@ import type {
   TraceSpanHandle,
   TraceStore,
 } from "./trace-store.ts";
-import type { ModelRequestObserver } from "./model-observer.ts";
+import { traceModelObserver } from "./model-observer.ts";
+import { jsonRecord } from "./model-transport.ts";
 import {
   AgentFiles,
   ToolAccessError,
@@ -125,6 +127,36 @@ const toolSchemas = {
     })
     .strict(),
 };
+type BuiltinToolName = keyof typeof toolSchemas;
+type ToolCommand =
+  | {
+      [Name in BuiltinToolName]: {
+        kind: Name;
+        args: z.output<(typeof toolSchemas)[Name]>;
+      };
+    }[BuiltinToolName]
+  | { kind: "mcp"; args: Record<string, unknown> };
+
+function parseToolCommand(
+  name: string,
+  input: unknown,
+  remote: boolean,
+): ToolCommand {
+  if (remote)
+    return {
+      kind: "mcp",
+      args: z.record(z.string(), z.unknown()).parse(input),
+    };
+  if (!Object.hasOwn(toolSchemas, name))
+    throw new ToolAccessError("This tool is not authorized.");
+  const kind = name as BuiltinToolName;
+  const args =
+    kind === "save_shortlist"
+      ? parseShortlistInput(input)
+      : toolSchemas[kind].parse(input);
+  // The mapped union ties each name to the result of its matching schema.
+  return { kind, args } as ToolCommand;
+}
 const descriptions: Record<keyof typeof toolSchemas, string> = {
   save_model_comparison:
     "Finish a comparison of Hugging Face models. Send only the exact opened repository IDs separated by commas in modelIds. Original pinned cards and metadata supply the comparison cells. Linked papers and external pages are used only where they support the model being compared.",
@@ -155,30 +187,6 @@ const descriptions: Record<keyof typeof toolSchemas, string> = {
   write_file:
     "Create a NEW .md, .txt, .csv or .json file in this notebook's local agent workspace (64 KiB maximum). Never overwrites files. Supply supporting retrieved citationIds. In Markdown, every declared citation ID must appear inline beside a supported claim; a URL or numbered source list does not replace [IDs]. JSON must be valid JSON; its numeric arrays are data, with provenance in citationIds. Returns the saved file ID. Do not claim a write succeeded until this tool confirms it.",
 };
-
-const traceModelObserver = (span: TraceSpanHandle): ModelRequestObserver => ({
-  onRequest: ({ url, model, body, at }) =>
-    span.event("model.request", {
-      url,
-      configuredModel: model,
-      request: body,
-      requestedAt: at,
-    }),
-  onResponse: (response) =>
-    span.event("model.response", {
-      httpStatus: response.status,
-      requestId: response.requestId,
-      responseId: response.responseId,
-      returnedModel: response.returnedModel,
-      finishReason: response.finishReason,
-      usage: response.usage,
-      promptTokens: response.promptTokens,
-      completionTokens: response.completionTokens,
-      response: response.body,
-      errorBody: response.errorBody,
-    }),
-  onError: (error) => span.event("model.error", { error }),
-});
 
 export class AgentWorker {
   private active?: { taskId: string; controller: AbortController };
@@ -676,7 +684,7 @@ export class AgentWorker {
         if (note) run.shortlist.selectionNote = note;
         run.answer = shortlistReport(run.shortlist, run.sourceActivity || []);
       };
-      const messages: any[] = [
+      const messages: ChatMessage[] = [
         {
           role: "system",
           content:
@@ -813,13 +821,14 @@ export class AgentWorker {
         let raw: unknown;
         try {
           check();
+          const observer = traceModelObserver(modelSpan);
           raw =
             this.connections.value.model.mode !== "notebook"
               ? await this.connections.modelJSON(
                   this.fetcher,
                   body,
                   controller.signal,
-                  modelSpan ? traceModelObserver(modelSpan) : undefined,
+                  observer,
                 )
               : await providerJSON(
                   this.fetcher,
@@ -828,7 +837,7 @@ export class AgentWorker {
                   config,
                   controller.signal,
                   "chat",
-                  modelSpan ? traceModelObserver(modelSpan) : undefined,
+                  observer,
                 );
         } catch (error) {
           await modelSpan?.finish("failed", {}, (error as Error).message);
@@ -927,39 +936,37 @@ export class AgentWorker {
             throw new ToolAccessError(
               `The run reached its ${maxTools}-action limit. Try a smaller task.`,
             );
-          const name = call.function.name as keyof typeof toolSchemas;
-          const rawArgs = JSON.parse(call.function.arguments);
+          const name = call.function.name;
+          const rawArgs: unknown = JSON.parse(call.function.arguments);
+          const { modelId, id } = jsonRecord(rawArgs);
           const scopedFollowUp =
             !execution &&
             task.verifiedShortlist &&
             ((initiator === "watch-refresh" &&
               name === cardTool &&
-              previousModels.includes(rawArgs?.modelId)) ||
+              typeof modelId === "string" &&
+              previousModels.includes(modelId)) ||
               (initiator === "card-reference" &&
                 name === paperTool &&
                 wantsPaper &&
+                typeof id === "string" &&
                 [...openedModelCards(run.citations).values()].some((card) =>
-                  cardPaperIds(card, run.citations).includes(rawArgs?.id),
+                  cardPaperIds(card, run.citations).includes(id),
                 )));
           if (
-            (!Object.hasOwn(toolSchemas, name) && !remote) ||
-            (!scopedFollowUp &&
-              !appliedTurnTools.get(execution?.agent.id ?? "lead")?.has(name))
+            !scopedFollowUp &&
+            !appliedTurnTools.get(execution?.agent.id ?? "lead")?.has(name)
           )
             throw new ToolAccessError("This tool is not authorized.");
-          const args = remote
-            ? z.record(z.string(), z.unknown()).parse(rawArgs)
-            : name === "save_shortlist"
-              ? parseShortlistInput(rawArgs)
-              : (toolSchemas[name].parse(rawArgs) as any);
+          const { kind, args } = parseToolCommand(name, rawArgs, !!remote);
           const sources = this.permitted(task);
-          if (name === "read_file")
+          if (kind === "read_file")
             this.files.assertReadable(task, args.fileId, run);
-          if (name === "read_web" && !webCandidates.has(args.url))
+          if (kind === "read_web" && !webCandidates.has(args.url))
             throw new ToolAccessError(
               "Read only a public URL returned by search_web in this run.",
             );
-          if (name === "write_file") {
+          if (kind === "write_file") {
             const known = new Set(run.citations.map((c) => c.id));
             const evidence = run.citations.map((c) => ({
               id: c.id,
@@ -1019,7 +1026,7 @@ export class AgentWorker {
             retrievalAttempt = true;
             observe("reads");
           }
-          if (remote) {
+          if (kind === "mcp" && remote) {
             retrievalAttempt = true;
             if (name === paperTool && typeof args.id === "string")
               attemptedPapers.add(args.id);
@@ -1093,7 +1100,7 @@ export class AgentWorker {
               }),
             };
             summary = `${remote.serverName} · ${remote.name} · ${result.items.length} ${discovery ? "candidates" : "records"}`;
-          } else if (name === "save_model_comparison") {
+          } else if (kind === "save_model_comparison") {
             const cards = selectModelCards(args.modelIds, run.citations);
             savingModels = true;
             if (needsPaperDiscovery() && leadTurn < maxMainCalls - 2)
@@ -1167,7 +1174,7 @@ export class AgentWorker {
             const saved = run.shortlist!.candidates.length;
             output = { saved: true, candidates: saved };
             summary = `Saved ${saved} verified model comparisons`;
-          } else if (name === "save_shortlist") {
+          } else if (kind === "save_shortlist") {
             if (
               !args.candidates.length &&
               (!retrieval.searches || retrieval.candidates) &&
@@ -1200,7 +1207,7 @@ export class AgentWorker {
             const saved = run.shortlist!.candidates.length;
             output = { saved: true, candidates: saved };
             summary = `Saved ${saved} verified shortlist candidates`;
-          } else if (name === "delegate_agents") {
+          } else if (kind === "delegate_agents") {
             output = await delegateAgents(args, {
               task,
               run,
@@ -1220,13 +1227,13 @@ export class AgentWorker {
               executeTool,
             });
             summary = `Delegated ${args.agents.length} research assignments`;
-          } else if (name === "search_sources") {
+          } else if (kind === "search_sources") {
             output = retrieve(sources, args.query, 6).map(({ id: _id, ...c }) =>
               addCitation(c, execution),
             );
             observe("candidates", (output as unknown[]).length);
             summary = `Searched approved sources: ${args.query}`;
-          } else if (name === "read_passage") {
+          } else if (kind === "read_passage") {
             const s = sources.find((s) => s.id === args.sourceId);
             if (!s || !s.pages[args.page - 1]?.trim())
               throw new Error(
@@ -1243,10 +1250,10 @@ export class AgentWorker {
             );
             output = { ...citation, totalPages: s.pages.length };
             summary = `Read ${s.name}, page ${args.page} (up to 6000 characters)`;
-          } else if (name === "list_files") {
+          } else if (kind === "list_files") {
             output = this.files.approved(task, run);
             summary = `Listed ${(output as unknown[]).length} approved workspace files`;
-          } else if (name === "read_file") {
+          } else if (kind === "read_file") {
             const { file, content } = this.files.read(
               task.notebookId,
               args.fileId,
@@ -1273,7 +1280,7 @@ export class AgentWorker {
                     ),
                   };
             summary = `Read selected file: ${file.name}`;
-          } else if (name === "write_file") {
+          } else if (kind === "write_file") {
             const file = this.files.create(
               {
                 notebookId: task.notebookId,
@@ -1288,7 +1295,7 @@ export class AgentWorker {
             run.files!.push(file);
             output = { saved: true, file };
             summary = `Created ${file.name} (${file.bytes} bytes) in this notebook's agent workspace`;
-          } else if (name === "search_web") {
+          } else if (kind === "search_web") {
             const candidates = await this.web!.search(
               args.query,
               controller.signal,
@@ -1308,7 +1315,7 @@ export class AgentWorker {
               next: "Read relevant URLs with read_web before citing them.",
             };
             summary = `Searched public web: ${args.query} · ${candidates.length} candidates`;
-          } else if (name === "read_web") {
+          } else if (kind === "read_web") {
             const page = await this.web!.read(
               webCandidates.get(args.url)!,
               controller.signal,
@@ -1328,7 +1335,7 @@ export class AgentWorker {
               execution,
             );
             summary = `Read public page: ${page.title}`;
-          } else if (name === "save_study_material") {
+          } else if (kind === "save_study_material") {
             const available = new Set(run.citations.map((c) => c.id));
             const evidence = run.citations.map((c) => ({
               id: c.id,
@@ -1339,8 +1346,8 @@ export class AgentWorker {
               !available.size ||
               citationIssues(args.content, evidence).length ||
               refs.some((id: number) => !available.has(id)) ||
-              args.items.some((i: any) =>
-                i.citationIds.some((id: number) => !available.has(id)),
+              args.items.some((i) =>
+                i.citationIds.some((id) => !available.has(id)),
               )
             )
               throw new Error(
@@ -1355,8 +1362,9 @@ export class AgentWorker {
             if (
               args.kind === "quiz" &&
               args.items.some(
-                (i: any) =>
+                (i) =>
                   !i.choices ||
+                  i.correct === undefined ||
                   !Number.isInteger(i.correct) ||
                   i.correct >= i.choices.length,
               )
@@ -1379,7 +1387,7 @@ export class AgentWorker {
               itemCount: material.items.length,
             };
             summary = `Saved ${args.kind}: ${args.title}`;
-          } else if (name === "update_plan") {
+          } else if (kind === "update_plan") {
             state.plans = [
               ...state.plans.filter((p) => p.notebookId !== task.notebookId),
               {
@@ -1390,7 +1398,7 @@ export class AgentWorker {
             ];
             output = { saved: true };
             summary = "Updated the study plan";
-          } else if (name === "remember_progress") {
+          } else if (kind === "remember_progress") {
             if (state.memories.length >= 200)
               throw new Error(
                 "Memory limit reached. Delete an old memory first.",
@@ -1415,7 +1423,7 @@ export class AgentWorker {
             });
             output = { saved: true };
             summary = `Recorded progress: ${args.text}`;
-          } else {
+          } else if (kind === "schedule_review") {
             if (scheduled)
               throw new Error("Only one follow-up is allowed per run.");
             if (state.tasks.length >= 500)
@@ -1445,6 +1453,8 @@ export class AgentWorker {
             scheduled = true;
             output = { scheduled: true, taskId: next.id, dueAt: next.dueAt };
             summary = `Scheduled one review for ${new Date(next.dueAt).toLocaleString()}`;
+          } else {
+            throw new ToolAccessError("This tool is not authorized.");
           }
         } catch (error) {
           if (
@@ -2024,84 +2034,27 @@ export function registerAgent(
       connections.flush();
       const config = connections.runtime();
       const fingerprint = JSON.stringify(connections.value.model);
-      const messages = [
-        {
-          role: "user",
-          content:
-            "Call connection_probe with ok=true. After its result arrives, reply with only the receipt value from that result.",
-        },
-      ];
       const signal = AbortSignal.timeout(60000);
-      const value = responseSchema.parse(
-        await connections.modelJSON(
-          fetcher,
-          {
-            model: config.model,
-            stream: false,
-            messages,
-            tools: [
-              {
-                type: "function",
-                function: {
-                  name: "connection_probe",
-                  description: "Verify tool calling",
-                  parameters: {
-                    type: "object",
-                    properties: { ok: { type: "boolean" } },
-                    required: ["ok"],
-                  },
-                },
-              },
-            ],
-            tool_choice: "auto",
-            max_tokens: 1024,
+      await probeFunctionTools(
+        {
+          kind: "agent",
+          checkConnection: () => {
+            if (fingerprint !== JSON.stringify(connections.value.model))
+              throw new Error("Connection changed during test. Test again.");
           },
-          signal,
-        ),
+        },
+        (turn) =>
+          connections.modelJSON(
+            fetcher,
+            {
+              model: config.model,
+              stream: false,
+              max_tokens: turn.tool_choice === "auto" ? 1024 : 256,
+              ...turn,
+            },
+            signal,
+          ),
       );
-      const call = value.choices[0].message.tool_calls?.find(
-        (c) => c.function.name === "connection_probe",
-      );
-      if (!call || JSON.parse(call.function.arguments).ok !== true)
-        throw new Error(
-          "This model did not return the requested tool call. Choose an agent model with tool support.",
-        );
-      if (fingerprint !== JSON.stringify(connections.value.model))
-        throw new Error("Connection changed during test. Test again.");
-      if (value.choices[0].message.tool_calls?.length !== 1)
-        throw new Error("The model must return exactly one probe tool call.");
-      const receipt = randomUUID();
-      const continued = responseSchema.parse(
-        await connections.modelJSON(
-          fetcher,
-          {
-            model: config.model,
-            stream: false,
-            messages: [
-              ...messages,
-              { role: "assistant", ...value.choices[0].message },
-              {
-                role: "tool",
-                tool_call_id: call.id,
-                content: JSON.stringify({ receipt }),
-              },
-            ],
-            tools: [],
-            tool_choice: "none",
-            max_tokens: 256,
-          },
-          signal,
-        ),
-      );
-      if (
-        continued.choices[0].message.tool_calls?.length ||
-        continued.choices[0].message.content?.trim() !== receipt
-      )
-        throw new Error(
-          "The model did not complete the tool-result round trip. Check its function-tool support.",
-        );
-      if (fingerprint !== JSON.stringify(connections.value.model))
-        throw new Error("Connection changed during test. Test again.");
       connections.value.model.tested = true;
       connections.flush();
       res.json({ ok: true, model: config.model });
@@ -2151,7 +2104,7 @@ export function registerAgent(
       res.status(409).json({ error: (e as Error).message });
     }
   });
-  const route = (url: string, action: (body: any) => unknown) =>
+  const route = (url: string, action: (body: unknown) => unknown) =>
     app.post(url, (req, res) => {
       try {
         res.json(action(req.body));

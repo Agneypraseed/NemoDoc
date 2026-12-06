@@ -17,7 +17,7 @@ import {
 } from "../../src/research-model-types.ts";
 import type { AgentConnectionStore } from "../agent-connections.ts";
 import { endpoint, isLocal } from "../settings.ts";
-import { agentResponseSchema } from "../agent-response.ts";
+import { probeFunctionTools } from "../agent-response.ts";
 import { chatOptions } from "../providers.ts";
 import type { ModelRequestObserver } from "../model-observer.ts";
 
@@ -228,81 +228,23 @@ export class ResearchModels {
     this.flush();
     const saved = { ...profile },
       revision = profile.revision;
-    const signal = AbortSignal.timeout(60000),
-      receipt = randomUUID();
-    const tools = [
-      {
-        type: "function",
-        function: {
-          name: "connection_probe",
-          description: "Confirm tool support. Call with ok=true.",
-          parameters: {
-            type: "object",
-            properties: { ok: { type: "boolean", const: true } },
-            required: ["ok"],
-            additionalProperties: false,
-          },
+    const signal = AbortSignal.timeout(60000);
+    await probeFunctionTools({ kind: "profile" }, (turn) =>
+      this.connections.modelJSON(
+        fetcher,
+        {
+          ...chatOptions(saved),
+          ...turn,
+          model: saved.model,
+          stream: false,
+          temperature: 0,
+          max_tokens: 300,
         },
-      },
-    ];
-    const messages: any[] = [
-      {
-        role: "user",
-        content:
-          "Call connection_probe with ok=true. After its tool result arrives, reply with only its receipt value.",
-      },
-    ];
-    const call = async (body: Record<string, unknown>) =>
-      agentResponseSchema.parse(
-        await this.connections.modelJSON(
-          fetcher,
-          {
-            model: saved.model,
-            ...chatOptions(saved),
-            stream: false,
-            temperature: 0,
-            max_tokens: 300,
-            ...body,
-          },
-          signal,
-          undefined,
-          saved,
-        ),
-      );
-    const first = await call({ messages, tools, tool_choice: "auto" });
-    const message = first.choices[0].message,
-      tool = message.tool_calls?.[0];
-    if (
-      message.tool_calls?.length !== 1 ||
-      tool?.function.name !== "connection_probe" ||
-      !z
-        .object({ ok: z.literal(true) })
-        .strict()
-        .safeParse(JSON.parse(tool.function.arguments)).success
-    )
-      throw new Error(
-        "This model did not return the required tool call. Check its function-calling support.",
-      );
-    messages.push(
-      {
-        role: "assistant",
-        content: message.content ?? null,
-        tool_calls: message.tool_calls,
-      },
-      {
-        role: "tool",
-        tool_call_id: tool.id,
-        content: JSON.stringify({ receipt }),
-      },
+        signal,
+        undefined,
+        saved,
+      ),
     );
-    const second = await call({ messages, tool_choice: "none" });
-    if (
-      second.choices[0].message.tool_calls?.length ||
-      second.choices[0].message.content?.trim() !== receipt
-    )
-      throw new Error(
-        "The model did not consume the tool result correctly. Choose a model with tool round-trip support.",
-      );
     const current = this.value.profiles.find((p) => p.id === id);
     if (!current || current.revision !== revision)
       throw new Error(

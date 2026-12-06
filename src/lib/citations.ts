@@ -36,6 +36,16 @@ export function usesCitation(
     normalizeCitations(content, citations),
   );
 }
+export function citedExcerpts(content: string, citations: Citation[]) {
+  if (!citations.length) return [];
+  const ids = new Set(
+    Array.from(
+      normalizeCitations(content, citations).matchAll(/\[(\d+)\](?!\()/g),
+      (match) => match[1],
+    ),
+  );
+  return citations.filter((citation) => ids.has(String(citation.id)));
+}
 export function citationMarkdown(
   content: string,
   citations: CitationReference[],

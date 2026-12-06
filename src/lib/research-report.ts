@@ -4,7 +4,7 @@ import type {
   ShortlistObservation,
 } from "../shortlist-types";
 import type { Notebook, Source } from "../types";
-import type { WorkflowRun } from "../workspace-types";
+import type { QueryEvidence, WorkflowRun } from "../workspace-types";
 import { citationReferences } from "./citations";
 import { fieldLabel } from "./shortlist-view";
 import { mapMarkdownProse, visibleAnswer } from "./visible-answer";
@@ -21,7 +21,6 @@ export interface ResearchReportEvidence {
   runId?: string;
 }
 export interface ResearchReportDocument {
-  body: string;
   narrative: string;
   markdown: string;
   evidence: ResearchReportEvidence[];
@@ -83,279 +82,211 @@ function locator(value: string) {
     return "<" + url.href + ">";
   return inline(value);
 }
-function localPage(
-  sourceId: string,
-  page: number,
-  run: Run,
-  sources?: readonly Source[],
-) {
-  if (sourceId.startsWith("notes:"))
-    return (
-      sourceId === "notes:" + run.notebookId &&
-      Number.isInteger(page) &&
-      page > 0
-    );
-  return (
-    !sources ||
-    sources.some(
-      (s) =>
-        s.notebookId === run.notebookId &&
-        s.id === sourceId &&
-        Number.isInteger(page) &&
-        page >= 1 &&
-        !!s.pages[page - 1],
-    )
-  );
-}
-function citationUri(c: AgentCitation) {
-  return (
-    c.sourceUri ??
-    c.url ??
-    "nemodoc:source/" + encodeURIComponent(c.sourceId) + "?page=" + c.page
-  );
-}
-function observationAvailable(
-  item: ShortlistObservation,
-  run: Run,
-  sources?: readonly Source[],
-) {
-  if (!item.sourceUri.startsWith("nemodoc:source/")) return true;
-  const url = URL.parse(item.sourceUri);
-  if (!url) return false;
-  try {
-    const id = decodeURIComponent(url.pathname.slice("source/".length));
-    if (id.startsWith("file:")) return true;
-    return localPage(id, Number(url.searchParams.get("page")), run, sources);
-  } catch {
-    return false;
-  }
-}
-function sourceSection(
-  c: AgentCitation,
-  run: Run,
-  sources?: readonly Source[],
-  historical = false,
-): ResearchReportEvidence {
-  const notes = c.sourceId === "notes:" + run.notebookId;
-  const source = sources?.find(
-    (s) => s.id === c.sourceId && s.notebookId === run.notebookId,
-  );
-  const kind =
-    c.kind === "mcp"
-      ? ["MCP", c.serverId, c.evidenceLevel].filter(Boolean).join(" · ")
-      : c.kind === "web"
-        ? "Public web page"
-        : c.kind === "file"
-          ? "Local text file"
-          : notes
-            ? "Notebook notes snapshot"
-            : source?.kind === "pptx"
-              ? "Notebook slide"
-              : "Notebook document";
-  const details = [label(kind)];
-  if (!c.kind)
-    details.push(
-      (notes ? "Chunk " : source?.kind === "pptx" ? "Slide " : "Page ") +
-        c.page,
-    );
-  if (c.entityId) details.push("Record " + inline(c.entityId));
-  if (c.revision) details.push("Revision " + inline(c.revision));
-  else if ("workflow" in run && !c.kind && run.snapshotRevision)
-    details.push("Notebook snapshot " + inline(run.snapshotRevision));
-  const date = timestamp(c.retrievedAt);
-  if (date) details.push("retrieved " + date);
-  else {
-    const runDate = timestamp(
-      run.startedAt ?? ("createdAt" in run ? run.createdAt : undefined),
-    );
-    details.push(
-      runDate
-        ? "retrieval time not recorded, run dated " + runDate
-        : "retrieval time not recorded",
-    );
-  }
-  const uri = citationUri(c);
-  return {
-    citationId: c.id,
-    runId: run.id,
-    heading:
-      "[" +
-      c.id +
-      "] " +
-      singleLine(c.sourceName) +
-      (historical ? " · previous run " + run.id : ""),
-    markdown: [
-      details.join(" · "),
-      "Source " + locator(uri),
-      ...(c.url && c.url !== uri ? ["URL " + locator(c.url)] : []),
-      ...(c.sourceId !== uri ? ["Source ID " + inline(c.sourceId)] : []),
-      passage(c.text),
-    ].join("\n\n"),
-  };
-}
+type Receipt =
+  | {
+      type: "source";
+      origin: Run;
+      citation: AgentCitation;
+      publishedAt?: string;
+    }
+  | { type: "query"; item: QueryEvidence; records: QueryEvidence["records"] }
+  | { type: "observation"; item: ShortlistObservation; previousId?: string };
+
+const join = (
+  parts: readonly (string | false | undefined)[],
+  separator = "\n\n",
+) => parts.filter(Boolean).join(separator);
+const detail = (parts: readonly (string | false | undefined)[]) =>
+  join(parts, " · ");
+const evidenceSection = (
+  citationId: number,
+  runId: string,
+  name: string,
+  sections: readonly (string | false | undefined)[],
+): ResearchReportEvidence => ({
+  heading: `[${citationId}] ${name}`,
+  citationId,
+  runId,
+  markdown: join(sections),
+});
+const sourcePageLabel = {
+  notes: ["Notebook notes snapshot", "Chunk"],
+  pptx: ["Notebook slide", "Slide"],
+  pdf: ["Notebook document", "Page"],
+} as const;
+const externalSourceLabel = { file: "Local text file", web: "Public web page" };
+const citationUri = ({ sourceId, sourceUri, url, page }: AgentCitation) =>
+  sourceUri ??
+  url ??
+  `nemodoc:source/${encodeURIComponent(sourceId)}?page=${page}`;
+const matchingText = (text: string) =>
+  singleLine(text.normalize("NFKC")).toLowerCase();
 
 export function researchReportDocument(
   run: Run,
-  options: ResearchReportOptions | boolean = {},
+  { sources, history = [] }: ResearchReportOptions = {},
 ): ResearchReportDocument {
-  // The former boolean selected specialist findings for downloaded workflow
-  // reports. All destinations now include the same completed specialist findings.
-  const { sources, history = [] } = typeof options === "boolean" ? {} : options;
-  const workflow = "workflow" in run;
-  const evidence = new Map<string, ResearchReportEvidence>();
-  const sectionKey = (runId: string, id: number) => JSON.stringify([runId, id]);
-  const allowed = (c: AgentCitation) =>
-    c.kind || localPage(c.sourceId, c.page, run, sources);
-  const addSource = (c: AgentCitation, origin: Run = run) => {
-    if (!allowed(c)) return;
-    const key = sectionKey(origin.id, c.id);
-    if (!evidence.has(key))
-      evidence.set(
-        key,
-        sourceSection(c, origin, sources, origin.id !== run.id),
+  const isWorkflow = "workflow" in run;
+  const workflow = isWorkflow ? run : undefined;
+  const personal = isWorkflow ? undefined : run;
+  const noteSource = `notes:${run.notebookId}`;
+  const scopedSources = sources?.filter(
+    (source) => source.notebookId === run.notebookId,
+  );
+  const findSource = (id: string) =>
+    scopedSources?.find((source) => source.id === id);
+  const localPage = (id: string, page: number) =>
+    id.startsWith("notes:")
+      ? id === noteSource && Number.isInteger(page) && page > 0
+      : !scopedSources ||
+        (Number.isInteger(page) &&
+          page >= 1 &&
+          !!findSource(id)?.pages[page - 1]);
+  const allowed = (citation: AgentCitation) =>
+    !!citation.kind || localPage(citation.sourceId, citation.page);
+  const availableObservation = (item: ShortlistObservation) => {
+    if (!item.sourceUri.startsWith("nemodoc:source/")) return true;
+    const url = URL.parse(item.sourceUri);
+    if (!url) return false;
+    try {
+      const id = decodeURIComponent(url.pathname.slice("source/".length));
+      return (
+        id.startsWith("file:") ||
+        localPage(id, Number(url.searchParams.get("page")))
       );
+    } catch {
+      return false;
+    }
+  };
+  const receiptKey = (runId: string, id: number) => JSON.stringify([runId, id]);
+  const receipts = new Map<string, Receipt>();
+  const addCitation = (origin: Run, citation: AgentCitation) => {
+    const key = receiptKey(origin.id, citation.id);
+    receipts.set(
+      key,
+      receipts.get(key) ?? { type: "source", origin, citation },
+    );
   };
   const citations = run.citations.filter(allowed);
-  const web = workflow ? (run.webEvidence ?? []) : [];
-  const query = workflow ? (run.evidence ?? []) : [];
+  const web = workflow?.webEvidence ?? [];
+  const queries = workflow?.evidence ?? [];
   const refs = [
-    ...citations.map((c) => ({ id: c.id, page: c.kind ? undefined : c.page })),
+    ...citations.map((citation) => ({
+      id: citation.id,
+      page: citation.kind ? undefined : citation.page,
+    })),
     ...web,
-    ...query,
+    ...queries,
   ];
+  const completed = (answer: string | undefined, status: string) =>
+    status === "completed" ? visibleAnswer(answer ?? "").trim() : "";
+  const content = completed(run.answer, run.status);
+  const specialists =
+    workflow?.researchTeam?.map((agent) => ({
+      ...agent,
+      assignment: agent.focus,
+      model: agent.returnedModel ?? agent.assignedModel,
+    })) ??
+    personal?.agents ??
+    [];
   const used = new Set<number>();
-  const addCited = (text: string, granted?: number[]) => {
-    const narrative = mapMarkdownProse(
+  const cite = (text: string, grants?: readonly number[]) => {
+    const prose = mapMarkdownProse(
       text,
-      (s) => s,
+      (part) => part,
       () => " ",
     );
-    for (const id of citationReferences(narrative, refs))
-      if (!granted || granted.includes(id)) used.add(id);
+    for (const id of citationReferences(prose, refs))
+      if (!grants || grants.includes(id)) used.add(id);
   };
-  const content =
-    run.status === "completed" ? visibleAnswer(run.answer).trim() : "";
-  addCited(content);
-  const specialists = workflow
-    ? (run.researchTeam ?? []).map((a) => ({
-        name: a.name,
-        assignment: a.focus,
-        status: a.status,
-        model: a.returnedModel ?? a.assignedModel,
-        answer: a.answer,
-        ids: a.citationIds,
-      }))
-    : (run.agents ?? []).map((a) => ({
-        name: a.name,
-        assignment: a.assignment,
-        status: a.status,
-        model: a.model,
-        answer: a.answer,
-        ids: a.citationIds,
-      }));
-  const findings: string[] = [];
-  for (const person of specialists) {
-    if (person.status !== "completed" || !person.answer?.trim()) continue;
-    const answer = visibleAnswer(person.answer).trim();
-    addCited(answer, person.ids);
-    if (!answer || answer === content) continue;
-    findings.push("#### " + label(person.name), prose(answer));
-  }
-  for (const c of citations) if (used.has(c.id)) addSource(c);
-  for (const item of web)
-    if (used.has(item.id)) {
-      const section = sourceSection(
-        {
-          id: item.id,
-          sourceName: item.title,
-          sourceId: item.url,
+  cite(content);
+  const findings = specialists.flatMap((agent) => {
+    const answer = completed(agent.answer, agent.status);
+    cite(answer, agent.citationIds);
+    return answer && answer !== content
+      ? [`#### ${label(agent.name)}`, prose(answer)]
+      : [];
+  });
+  for (const citation of citations)
+    if (used.has(citation.id)) addCitation(run, citation);
+  for (const { id, title, url, retrievedAt, text, publishedAt } of web)
+    if (used.has(id)) {
+      receipts.set(receiptKey(run.id, id), {
+        type: "source",
+        origin: run,
+        publishedAt,
+        citation: {
           kind: "web",
+          id,
           page: 1,
-          url: item.url,
-          text: item.text,
-          retrievedAt: item.retrievedAt,
+          sourceId: url,
+          sourceName: title,
+          url,
+          retrievedAt,
+          text,
         },
-        run,
-      );
-      if (item.publishedAt)
-        section.markdown =
-          "Published " + label(item.publishedAt) + "\n\n" + section.markdown;
-      evidence.set(sectionKey(run.id, item.id), section);
-    }
-  for (const item of query)
-    if (used.has(item.id)) {
-      // Source-scoped queries can contain notes from sources removed since the run.
-      const records = item.records.filter(
-        (row) =>
-          (!row.notebookId || row.notebookId === run.notebookId) &&
-          (!sources ||
-            typeof row.sourceId !== "string" ||
-            row.sourceId === "notes:" + run.notebookId ||
-            sources.some(
-              (s) => s.id === row.sourceId && s.notebookId === run.notebookId,
-            )),
-      );
-      if (item.records.length && !records.length) continue;
-      evidence.set(sectionKey(run.id, item.id), {
-        heading: "[" + item.id + "] Notebook " + item.kind + " query",
-        runId: run.id,
-        citationId: item.id,
-        markdown: [
-          "Notebook query · " +
-            label(item.backend) +
-            " · retrieved " +
-            timestamp(item.at),
-          "Source " + inline("nemodoc:query/" + run.id + "/" + item.id),
-          ...(item.truncated ? ["The stored query result was truncated."] : []),
-          passage(JSON.stringify(records, null, 2)),
-        ].join("\n\n"),
       });
     }
+  for (const item of queries) {
+    if (!used.has(item.id)) continue;
+    // Historical query results can include a source removed since the run.
+    const records = item.records.filter(
+      ({ notebookId, sourceId }) =>
+        (!notebookId || notebookId === run.notebookId) &&
+        (!scopedSources ||
+          typeof sourceId !== "string" ||
+          sourceId === noteSource ||
+          !!findSource(sourceId)),
+    );
+    if (records.length || !item.records.length)
+      receipts.set(receiptKey(run.id, item.id), {
+        type: "query",
+        item,
+        records,
+      });
+  }
 
-  const trackObservation = (
-    item: ShortlistObservation,
-    previousId?: string,
-  ) => {
-    if (!observationAvailable(item, run, sources)) return false;
-    const origins =
-      previousId && !workflow
-        ? history
-            .filter(
-              (old) =>
-                old.id !== run.id &&
-                old.notebookId === run.notebookId &&
-                old.taskId === run.taskId &&
-                old.startedAt <= run.startedAt,
-            )
-            .sort(
-              (a, b) =>
-                Number(b.id === previousId) - Number(a.id === previousId),
-            )
-        : previousId
-          ? []
-          : [run];
-    for (const origin of origins) {
-      // IDs restart for every run. A degraded baseline can retain a receipt from
-      // several runs ago; match its source, revision, time and excerpt as well.
-      const c = origin.citations.find(
-        (c) =>
-          c.id === item.citationId &&
-          citationUri(c) === item.sourceUri &&
-          c.revision === item.revision &&
+  const shortlist = personal?.shortlist;
+  const baseline = shortlist?.changes?.previousRunId;
+  // Citation IDs are scoped to a run. A degraded baseline may retain observations
+  // from older runs, so check the evidence identity and excerpt as well.
+  const previous =
+    !personal || !baseline
+      ? []
+      : history
+          .filter(
+            (old) =>
+              old.id !== personal.id &&
+              old.notebookId === personal.notebookId &&
+              old.taskId === personal.taskId &&
+              old.startedAt <= personal.startedAt,
+          )
+          .sort(
+            (a, b) => Number(b.id === baseline) - Number(a.id === baseline),
+          );
+  const describe = (item: ShortlistObservation, previousId?: string) => {
+    const unavailable = "Source unavailable in this notebook";
+    if (!availableObservation(item)) return unavailable;
+    const excerpt = matchingText(item.excerpt);
+    const ref = previousId
+      ? `(previous citation ${item.citationId})`
+      : `[${item.citationId}]`;
+    const description = `${label(item.value)} ${ref}`;
+    for (const origin of previousId ? previous : [run]) {
+      const citation = origin.citations.find(
+        (candidate) =>
+          candidate.id === item.citationId &&
+          citationUri(candidate) === item.sourceUri &&
+          candidate.revision === item.revision &&
           (!previousId ||
-            (c.retrievedAt ?? origin.startedAt) === item.retrievedAt) &&
-          singleLine(c.text.normalize("NFKC"))
-            .toLowerCase()
-            .includes(singleLine(item.excerpt.normalize("NFKC")).toLowerCase()),
+            (candidate.retrievedAt ?? origin.startedAt) === item.retrievedAt) &&
+          matchingText(candidate.text).includes(excerpt),
       );
-      if (c) {
-        if (!allowed(c)) return false;
-        addSource(c, origin);
-        return true;
-      }
+      if (!citation) continue;
+      if (!allowed(citation)) return unavailable;
+      addCitation(origin, citation);
+      return description;
     }
-    // Only the captured observation may survive run retention. Never look it up
-    // by the current run's citation number or download a replacement passage.
     const key = JSON.stringify([
       "observation",
       previousId ?? run.id,
@@ -365,118 +296,77 @@ export function researchReportDocument(
       item.retrievedAt,
       item.excerpt,
     ]);
-    if (!evidence.has(key))
-      evidence.set(key, {
-        heading:
-          "[" +
-          item.citationId +
-          "] " +
-          singleLine(item.sourceName) +
-          (previousId ? " · previous observation" : " · stored observation"),
-        citationId: item.citationId,
-        runId: previousId ?? run.id,
-        markdown: [
-          "Stored shortlist observation · " +
-            label(item.evidenceLevel) +
-            " · retrieved " +
-            timestamp(item.retrievedAt),
-          ...(item.revision ? ["Revision " + inline(item.revision)] : []),
-          "Source " + locator(item.sourceUri),
-          passage(item.excerpt),
-        ].join("\n\n"),
-      });
-    return true;
-  };
-
-  const narrative: string[] = [];
-  if (content) narrative.push(prose(content));
-  else
-    narrative.push(
-      "Partial findings — this run has no completed final report.",
+    receipts.set(
+      key,
+      receipts.get(key) ?? { type: "observation", item, previousId },
     );
-  if (!workflow && run.shortlist) {
-    const shortlist = run.shortlist;
-    const rowText = (candidates: ShortlistCandidate[], previousId?: string) => {
-      const lines: string[] = [];
-      const describe = (item: ShortlistObservation) => {
-        if (!trackObservation(item, previousId))
-          return "Source unavailable in this notebook";
-        const ref = previousId
-          ? " (previous citation " + item.citationId + ")"
-          : " [" + item.citationId + "]";
-        return label(item.value) + ref;
-      };
-      for (const c of candidates) {
-        lines.push("#### " + label(c.name), "Identity " + describe(c.identity));
-        lines.push(
-          c.fields
-            .map(
-              (f) =>
-                "- " +
-                label(fieldLabel(f)) +
-                " · " +
-                f.status +
-                (f.observations.length
-                  ? " · " + f.observations.map(describe).join(" / ")
-                  : ""),
-            )
-            .join("\n"),
-        );
-      }
-      return lines;
-    };
-    const current = rowText(shortlist.candidates);
-    // The server-produced comparison already contains all current rows. Preserve
-    // its text once; older or custom answers get the structured rows below them.
-    const tabulated =
-      shortlist.candidates.length > 0 &&
-      shortlist.candidates.every(
-        (c) =>
-          content.includes(
-            "### " + c.name + " [" + c.identity.citationId + "]",
-          ) && c.fields.every((f) => content.includes("- " + f.key)),
-      );
+    return description;
+  };
+  const rows = (candidates: ShortlistCandidate[], previousId?: string) =>
+    candidates.flatMap((candidate) => [
+      `#### ${label(candidate.name)}`,
+      `Identity ${describe(candidate.identity, previousId)}`,
+      candidate.fields
+        .map((field) =>
+          detail([
+            `- ${label(fieldLabel(field))}`,
+            field.status,
+            field.observations
+              .map((item) => describe(item, previousId))
+              .join(" / "),
+          ]),
+        )
+        .join("\n"),
+    ]);
+
+  const narrative = [
+    content
+      ? prose(content)
+      : "Partial findings — this run has no completed final report.",
+  ];
+  if (shortlist) {
+    const current = rows(shortlist.candidates);
+    // A server-produced comparison already contains all current rows.
+    const tabulated = shortlist.candidates.every(
+      (candidate) =>
+        content.includes(
+          `### ${candidate.name} [${candidate.identity.citationId}]`,
+        ) && candidate.fields.every(({ key }) => content.includes(`- ${key}`)),
+    );
     if (current.length && !tabulated)
       narrative.push("### Verified comparison", ...current);
-    if (shortlist.selectionNote && !content.includes(shortlist.selectionNote))
-      narrative.push(prose(shortlist.selectionNote));
-    const changes = shortlist.changes;
+    const { selectionNote, changes } = shortlist;
+    if (selectionNote && !content.includes(selectionNote))
+      narrative.push(prose(selectionNote));
     if (changes) {
       const names = new Map(
-        [...changes.previousCandidates, ...shortlist.candidates].map((c) => [
-          c.id,
-          c.name,
-        ]),
+        [...changes.previousCandidates, ...shortlist.candidates].map(
+          ({ id, name }) => [id, name],
+        ),
       );
+      const name = (id: string) => label(names.get(id) ?? id);
       const diff = [
-        ...changes.added.map(
-          (id) => "- New match · " + label(names.get(id) ?? id),
-        ),
+        ...changes.added.map((id) => `- New match · ${name(id)}`),
         ...changes.changed.map(
-          (c) =>
-            "- Changed · " +
-            label(names.get(c.id) ?? c.id) +
-            " · " +
-            c.fields.map(label).join(", "),
+          ({ id, fields }) =>
+            `- Changed · ${name(id)} · ${fields.map(label).join(", ")}`,
         ),
-        ...changes.unverified.map(
-          (id) => "- Couldn’t verify · " + label(names.get(id) ?? id),
-        ),
+        ...changes.unverified.map((id) => `- Couldn’t verify · ${name(id)}`),
       ];
       narrative.push(
         "### Changes since the previous check",
-        "Baseline run " + inline(changes.previousRunId),
+        `Baseline run ${inline(changes.previousRunId)}`,
         diff.join("\n") || "No material changes.",
       );
       if (changes.previousCandidates.length)
         narrative.push(
           "### Previous observations",
-          ...rowText(changes.previousCandidates, changes.previousRunId),
+          ...rows(changes.previousCandidates, changes.previousRunId),
         );
       if (changes.refreshedOutsideSelection?.length)
         narrative.push(
           "### Rechecked models outside the current shortlist",
-          ...rowText(changes.refreshedOutsideSelection),
+          ...rows(changes.refreshedOutsideSelection),
         );
     }
   }
@@ -485,62 +375,133 @@ export function researchReportDocument(
     narrative.push(
       "### Team",
       specialists
-        .map(
-          (a) =>
-            "- " +
-            label(a.name) +
-            " · " +
-            label(a.assignment) +
-            " · " +
-            a.status +
-            (a.model ? " · " + inline(a.model) : ""),
+        .map(({ name, assignment, status, model }) =>
+          detail([
+            `- ${label(name)}`,
+            label(assignment),
+            status,
+            model && inline(model),
+          ]),
         )
         .join("\n"),
     );
-  const narrativeText = narrative.filter(Boolean).join("\n\n");
-  const date = timestamp(workflow ? run.createdAt : run.startedAt);
-  const header = [
-    workflow || !run.title ? "## Research report" : "## " + label(run.title),
-    ["Run " + inline(run.id), run.status, inline(run.connection.model), date]
-      .filter(Boolean)
-      .join(" · "),
-  ];
-  if (run.error) header.push("Run stopped · " + prose(run.error));
-  const question = workflow ? run.prompt : run.sent.prompt;
-  const body = [
-    ...header,
+
+  const formatReceipt = (receipt: Receipt): ResearchReportEvidence => {
+    switch (receipt.type) {
+      case "query": {
+        const { item, records } = receipt;
+        return evidenceSection(item.id, run.id, `Notebook ${item.kind} query`, [
+          `Notebook query · ${label(item.backend)} · retrieved ${timestamp(item.at)}`,
+          `Source ${inline(`nemodoc:query/${run.id}/${item.id}`)}`,
+          item.truncated && "The stored query result was truncated.",
+          passage(JSON.stringify(records, null, 2)),
+        ]);
+      }
+      case "observation": {
+        const { item, previousId } = receipt;
+        const name = singleLine(item.sourceName);
+        return evidenceSection(
+          item.citationId,
+          previousId ?? run.id,
+          `${name} · ${previousId ? "previous" : "stored"} observation`,
+          [
+            `Stored shortlist observation · ${label(item.evidenceLevel)} · retrieved ${timestamp(item.retrievedAt)}`,
+            item.revision && `Revision ${inline(item.revision)}`,
+            `Source ${locator(item.sourceUri)}`,
+            passage(item.excerpt),
+          ],
+        );
+      }
+      case "source": {
+        const { citation, origin, publishedAt } = receipt;
+        const {
+          sourceId,
+          sourceName,
+          id,
+          entityId,
+          revision,
+          retrievedAt,
+          url,
+          page,
+          text,
+          kind,
+        } = citation;
+        const [localLabel, unit] =
+          sourcePageLabel[
+            sourceId === noteSource
+              ? "notes"
+              : (findSource(sourceId)?.kind ?? "pdf")
+          ];
+        const source =
+          kind === "mcp"
+            ? detail(["MCP", citation.serverId, citation.evidenceLevel])
+            : kind
+              ? externalSourceLabel[kind]
+              : localLabel;
+        const retrieved = timestamp(retrievedAt);
+        const created = timestamp(
+          origin.startedAt ??
+            ("createdAt" in origin ? origin.createdAt : undefined),
+        );
+        const time = retrieved
+          ? `retrieved ${retrieved}`
+          : `retrieval time not recorded${created ? `, run dated ${created}` : ""}`;
+        const snapshot =
+          !kind && "workflow" in origin && origin.snapshotRevision;
+        const uri = citationUri(citation);
+        const name = singleLine(sourceName);
+        const heading =
+          origin.id === run.id ? name : `${name} · previous run ${origin.id}`;
+        return evidenceSection(id, origin.id, heading, [
+          publishedAt && `Published ${label(publishedAt)}`,
+          detail([
+            label(source),
+            !kind && `${unit} ${page}`,
+            entityId && `Record ${inline(entityId)}`,
+            revision
+              ? `Revision ${inline(revision)}`
+              : snapshot && `Notebook snapshot ${inline(snapshot)}`,
+            time,
+          ]),
+          `Source ${locator(uri)}`,
+          url && url !== uri && `URL ${locator(url)}`,
+          sourceId !== uri && `Source ID ${inline(sourceId)}`,
+          passage(text),
+        ]);
+      }
+    }
+  };
+  const title = personal?.title;
+  const date = timestamp(workflow?.createdAt ?? personal?.startedAt);
+  const question = workflow?.prompt ?? personal?.sent.prompt;
+  const narrativeText = join(narrative);
+  const body = join([
+    `## ${title ? label(title) : "Research report"}`,
+    detail([
+      `Run ${inline(run.id)}`,
+      run.status,
+      inline(run.connection.model),
+      date,
+    ]),
+    run.error && `Run stopped · ${prose(run.error)}`,
     narrativeText,
-    ...(question && (workflow || question !== run.title)
-      ? ["### Research question", prose(question)]
-      : []),
-  ].join("\n\n");
-  const sections = Array.from(evidence.values());
-  const markdown = [
+    question && question !== title && "### Research question",
+    question && question !== title && prose(question),
+  ]);
+  const evidence = [...receipts.values()].map(formatReceipt);
+  const markdown = join([
     body,
     "### Cited evidence",
-    ...sections.flatMap((s) => [
+    ...evidence.flatMap(({ heading, markdown }) => [
       "#### " +
-        s.heading.replace(
+        heading.replace(
           /^(\[\d+\]) (.*)$/,
-          (_, id: string, name: string) => id + " " + label(name),
+          (_, id: string, name: string) => `${id} ${label(name)}`,
         ),
-      s.markdown,
+      markdown,
     ]),
-  ].join("\n\n");
-  return { body, narrative: narrativeText, markdown, evidence: sections };
-}
-
-export function researchReportMarkdown(
-  run: Run,
-  options?: ResearchReportOptions | boolean,
-) {
-  return researchReportDocument(run, options).markdown;
-}
-export function agentReportMarkdown(
-  run: AgentRun,
-  options?: ResearchReportOptions,
-) {
-  return researchReportMarkdown(run, options);
+  ]);
+  return { narrative: narrativeText, markdown, evidence };
 }
 
 export function saveResearchToNotes(
@@ -556,14 +517,13 @@ export function saveResearchToNotes(
     notebook.savedResearchRuns?.includes(run.id)
   )
     return;
-  const text = researchReportMarkdown(run, { sources, history });
   return {
     ...notebook,
     notes:
-      notebook.notes.trimEnd() +
-      (notebook.notes.trimEnd() ? "\n\n" : "") +
-      text +
-      "\n",
+      join([
+        notebook.notes.trimEnd(),
+        researchReportDocument(run, { sources, history }).markdown,
+      ]) + "\n",
     notesUpdatedAt: Date.now(),
     savedResearchRuns: [...(notebook.savedResearchRuns ?? []), run.id],
   };

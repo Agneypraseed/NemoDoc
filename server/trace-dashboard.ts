@@ -9,7 +9,7 @@ export function dashboardTraces(
   traces: TraceSummary[],
   events: TraceEvent[],
 ): DashboardTrace[] {
-  const rows = new Map(
+  const rows = new Map<string, DashboardTrace>(
     traces.map((t) => [
       t.traceId,
       {
@@ -32,7 +32,7 @@ export function dashboardTraces(
         toolCalls: 0,
         citationChecksPassed: 0,
         citationChecksFailed: 0,
-      } as DashboardTrace,
+      },
     ]),
   );
   const requests = new Map<string, DashboardModelUsage>();
@@ -49,8 +49,9 @@ export function dashboardTraces(
     }
     const requestKey = `${event.traceId}:${event.spanId ?? "root"}:${event.attempt ?? 0}`;
     if (event.type === "model.request") {
+      const savedModel = payload.model ?? payload.configuredModel;
       const model =
-        typeof payload.model === "string" ? payload.model : "Unknown model";
+        typeof savedModel === "string" ? savedModel : "Unknown model";
       let provider = "Unknown provider";
       try {
         provider = new URL(String(payload.url)).origin;
@@ -80,8 +81,8 @@ export function dashboardTraces(
       const usage = requests.get(requestKey);
       if (!usage) continue;
       usage.responses++;
-      if (typeof payload.httpStatus === "number" && payload.httpStatus >= 400)
-        usage.failed++;
+      const httpStatus = payload.httpStatus ?? payload.status;
+      if (typeof httpStatus === "number" && httpStatus >= 400) usage.failed++;
       const input = payload.promptTokens,
         output = payload.completionTokens;
       if (

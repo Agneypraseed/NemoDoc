@@ -3,10 +3,11 @@ import {
   RESEARCH_EVIDENCE_RULES,
 } from "../../src/research-prompt-types.ts";
 import { z } from "zod";
-import { runNotebookAgent } from "../agent-runner.ts";
+import { runNotebookAgent, type ChatMessage } from "../agent-runner.ts";
 import { agentResponseSchema } from "../agent-response.ts";
 import { chatOptions } from "../providers.ts";
 import { readSchemas, researchReadCandidates } from "./read-tools.ts";
+import { traceModelObserver } from "../model-observer.ts";
 import { textReferences } from "./evidence.ts";
 import type { WorkspaceService } from "./service.ts";
 import type { WorkspaceState } from "../../src/workspace-types.ts";
@@ -130,7 +131,7 @@ export async function executePlannedResearch(context: ResearchContext) {
         },
       },
     );
-    const messages: any[] = [
+    const messages: ChatMessage[] = [
       {
         role: "system",
         content: [
@@ -221,35 +222,9 @@ export async function executePlannedResearch(context: ResearchContext) {
               tools: reportTurn ? [] : tools,
               tool_choice: reportTurn ? "none" : "auto",
             };
-            const observer:
-              import("../model-observer.ts").ModelRequestObserver | undefined =
-              callSpan
-                ? {
-                    onRequest: ({ url, model, body }) =>
-                      callSpan.event("model.request", {
-                        url,
-                        model,
-                        request: body,
-                      }),
-                    onResponse: (response) => {
-                      agent.returnedModel = response.returnedModel;
-                      return callSpan.event("model.response", {
-                        httpStatus: response.status,
-                        response: response.body,
-                        errorBody: response.errorBody,
-                        responseId: response.responseId,
-                        returnedModel: response.returnedModel,
-                        usage: response.usage,
-                        promptTokens: response.promptTokens,
-                        completionTokens: response.completionTokens,
-                        requestId: response.requestId,
-                        finishReason: response.finishReason,
-                      });
-                    },
-                    onError: (error) =>
-                      callSpan.event("model.error", { error }),
-                  }
-                : undefined;
+            const observer = traceModelObserver(callSpan, (model) => {
+              agent.returnedModel = model;
+            });
             raw = agent.modelRoute
               ? await service.models.request(
                   fetcher,

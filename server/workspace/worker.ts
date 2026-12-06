@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
-import { runNotebookAgent } from "../agent-runner.ts";
+import { runNotebookAgent, type ChatMessage } from "../agent-runner.ts";
 import { z } from "zod";
-import { executeReadTool, readSchemas } from "./read-tools.ts";
+import { executeReadTool, isReadTool, readSchemas } from "./read-tools.ts";
 import { agentResponseSchema } from "../agent-response.ts";
 import { DeliveryRejected } from "../agent-connections.ts";
 import {
@@ -13,37 +13,9 @@ import { evidenceIds, textReferences } from "./evidence.ts";
 import { WorkspaceService } from "./service.ts";
 import { canonical } from "./canonical.ts";
 import { proposalSummary } from "./proposal-summary.ts";
-import type {
-  TraceHandle,
-  TraceSpanHandle,
-  TraceStore,
-} from "../trace-store.ts";
-import type { ModelRequestObserver } from "../model-observer.ts";
+import type { TraceHandle, TraceStore } from "../trace-store.ts";
+import { traceModelObserver } from "../model-observer.ts";
 import { executePlannedResearch } from "./application-research.ts";
-
-const traceModelObserver = (span: TraceSpanHandle): ModelRequestObserver => ({
-  onRequest: ({ url, model, body, at }) =>
-    span.event("model.request", {
-      url,
-      configuredModel: model,
-      request: body,
-      requestedAt: at,
-    }),
-  onResponse: (response) =>
-    span.event("model.response", {
-      httpStatus: response.status,
-      requestId: response.requestId,
-      responseId: response.responseId,
-      returnedModel: response.returnedModel,
-      finishReason: response.finishReason,
-      usage: response.usage,
-      promptTokens: response.promptTokens,
-      completionTokens: response.completionTokens,
-      response: response.body,
-      errorBody: response.errorBody,
-    }),
-  onError: (error) => span.event("model.error", { error }),
-});
 
 const schemas = { ...readSchemas, propose_actions: proposeSchema };
 const MAX_MODEL_CALLS = 12;
@@ -267,11 +239,12 @@ export class WorkspaceWorker {
       timedOut = true;
       controller.abort("timeout");
     }, duration);
-    run.status = "running" as WorkflowRun["status"];
+    run.status = "running";
+    const isComplete = () => run.status === "completed";
     run.startedAt = now;
     run.traceId ||= run.id;
     let trace: TraceHandle | undefined;
-    const messages: any[] = [];
+    const messages: ChatMessage[] = [];
     const seen = new Set<string>();
     let actions = 0;
     let unparsedToolResponses = 0;
@@ -381,7 +354,7 @@ export class WorkspaceWorker {
         signal: controller.signal,
         limitMessage: () =>
           `Agent reached its ${MAX_MODEL_CALLS}-model-call limit before completing a grounded proposal.`,
-        completed: () => (run.status === "completed" ? run.answer : undefined),
+        completed: () => (isComplete() ? run.answer : undefined),
         request: async (attempt) => {
           const turn = attempt - 1;
           const current = await check();
@@ -438,7 +411,7 @@ export class WorkspaceWorker {
                   : {}),
               },
               controller.signal,
-              modelSpan ? traceModelObserver(modelSpan) : undefined,
+              traceModelObserver(modelSpan),
             );
           } catch (error) {
             await modelSpan?.finish("failed", {}, (error as Error).message);
@@ -463,7 +436,7 @@ export class WorkspaceWorker {
                 "The provider repeatedly returned unparsed tool markup instead of structured function calls. No proposal was applied. Retry the task or check this model's tool-calling support.",
               );
             messages.push(
-              { role: "assistant", content: message.content },
+              { role: "assistant", content: message.content ?? null },
               {
                 role: "user",
                 content:
@@ -544,20 +517,19 @@ export class WorkspaceWorker {
           try {
             if (!tools.some((t) => t.function.name === call.function.name))
               throw new Error("This tool is not authorized for this workflow.");
-            const name = call.function.name as keyof typeof schemas,
-              args = schemas[name].parse(
-                JSON.parse(call.function.arguments),
-              ) as any;
-            if (name !== "propose_actions") {
+            const name = call.function.name;
+            const input: unknown = JSON.parse(call.function.arguments);
+            if (isReadTool(name)) {
               ({ output, summary } = await executeReadTool(
                 this.service.repository,
                 run,
                 state,
                 name,
-                args,
+                input,
                 now,
               ));
             } else {
+              const proposal = proposeSchema.parse(input);
               if (
                 !run.citations.length ||
                 !run.evidence.some((e) => e.kind === "notes")
@@ -565,7 +537,7 @@ export class WorkspaceWorker {
                 throw new Error(
                   "Query approved notes and retrieve original document evidence before proposing actions.",
                 );
-              const p = await this.service.createProposal(run, args);
+              const p = await this.service.createProposal(run, proposal);
               output = {
                 proposalId: p.id,
                 revision: p.revision,
@@ -617,7 +589,7 @@ export class WorkspaceWorker {
           return output;
         },
       });
-      if (run.status !== "completed")
+      if (!isComplete())
         throw new Error(
           `Agent reached its ${MAX_MODEL_CALLS}-model-call limit before completing a grounded proposal.`,
         );
@@ -635,41 +607,32 @@ export class WorkspaceWorker {
       this.active = undefined;
       this.activeRun = undefined;
       run.finishedAt = Date.now();
-      if (run.status !== "completed") {
+      const terminal = isComplete()
+        ? "completed"
+        : run.status === "interrupted"
+          ? "interrupted"
+          : "failed";
+      if (terminal !== "completed") {
         for (const specialist of run.researchTeam ?? [])
           if (
             specialist.status === "queued" ||
             specialist.status === "running"
           ) {
-            specialist.status =
-              run.status === "interrupted" ? "interrupted" : "failed";
+            specialist.status = terminal;
             specialist.stage = specialist.status;
             specialist.error ||= run.error;
           }
       }
-      run.stage =
-        run.status === "completed"
-          ? "completed"
-          : run.status === "interrupted"
-            ? "interrupted"
-            : "failed";
+      run.stage = terminal;
       await this.save(run);
-      await trace?.finish(
-        run.status === "completed"
-          ? "completed"
-          : run.status === "interrupted"
-            ? "interrupted"
-            : "failed",
-        run.error,
-        run.finishedAt,
-      );
+      await trace?.finish(terminal, run.error, run.finishedAt);
       await this.service.repository.transaction(run.notebookId, (s) => {
-        if (run.status !== "completed")
+        if (terminal !== "completed")
           for (const p of s.proposals)
             if (p.runId === run.id && p.status === "pending")
               p.status = "stale";
         for (const r of s.reviews)
-          if (r.resultRunId === run.id && run.status === "completed")
+          if (r.resultRunId === run.id && terminal === "completed")
             r.status = "completed";
       });
     }
@@ -748,7 +711,7 @@ export class WorkspaceWorker {
           o.status = e instanceof DeliveryRejected ? "failed" : "unknown";
           o.error =
             e instanceof DeliveryRejected
-              ? (e as Error).message
+              ? e.message
               : "Could not confirm SMTP submission. Check delivery before sending another message.";
         });
       }

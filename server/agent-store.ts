@@ -87,15 +87,17 @@ export class AgentStore {
       const value = JSON.parse(readFileSync(filename, "utf8")) as AgentState;
       if (
         value.version !== 1 ||
-        ![
-          "memories",
-          "skills",
-          "sources",
-          "tasks",
-          "runs",
-          "plans",
-          "receipts",
-        ].every((key) => Array.isArray((value as any)[key]))
+        !(
+          [
+            "memories",
+            "skills",
+            "sources",
+            "tasks",
+            "runs",
+            "plans",
+            "receipts",
+          ] as const
+        ).every((key) => Array.isArray(value[key]))
       )
         throw new Error(
           "Agent data could not be loaded. Preserve data/agent.json before repairing it.",

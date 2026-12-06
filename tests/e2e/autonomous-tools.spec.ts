@@ -20,7 +20,7 @@ const publicURL = "https://93.184.216.34/tool-guide";
 for (const live of [false, true]) {
   test(`${live ? "real Nemotron @live" : "fixture"} autonomous tools read approved files, research public pages and create audited output`, async ({
     browser,
-  }, testInfo) => {
+  }) => {
     test.skip(
       live && process.env.NEMODOC_AUTONOMOUS_LIVE !== "1",
       "Explicit opt-in required for live inference/search charges.",

@@ -15,6 +15,7 @@ import { registerFeatures, sourcesSchema } from "./features.ts";
 import { registerAgent } from "./agent.ts";
 import { registerWorkspace } from "./workspace/routes.ts";
 import type { SmtpTransportFactory } from "./smtp.ts";
+import { jsonRecord, modelChoices, modelText } from "./model-transport.ts";
 import { isNemotron } from "../src/lib/model-policy.ts";
 import {
   DEFAULT_CONVERSATION_PROMPTS,
@@ -277,21 +278,16 @@ export function createApp(
         config,
         AbortSignal.timeout(30000),
       );
-      if (
-        !result.choices?.some(
-          (choice: any) =>
-            typeof choice.message?.content === "string" &&
-            choice.message.content.trim(),
-        )
-      )
+      if (!modelChoices(result).some((choice) => modelText(choice)?.trim()))
         throw new Error(
           "The endpoint returned no chat response. Check its model ID.",
         );
+      const { id } = jsonRecord(result);
       agent.data.receipt({
         at: Date.now(),
         endpoint: config.baseUrl,
         model: config.model,
-        responseId: typeof result.id === "string" ? result.id : "",
+        responseId: typeof id === "string" ? id : "",
         method: "connection test",
       });
       res.json({
@@ -347,7 +343,7 @@ export function createApp(
         config,
         AbortSignal.timeout(45000),
       );
-      const prompt = result.choices?.[0]?.message?.content
+      const prompt = modelText(modelChoices(result)[0])
         ?.replace(/<think>[\s\S]*?<\/think>/g, "")
         .trim();
       if (typeof prompt !== "string" || !prompt || prompt.length > 8000)

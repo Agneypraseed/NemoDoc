@@ -16,7 +16,7 @@ import {
 } from "./providers.ts";
 import { isNemotron, requireNemotron } from "../src/lib/model-policy.ts";
 import type { ModelRequestObserver } from "./model-observer.ts";
-import { notifyModelObserver } from "./model-observer.ts";
+import { fetchModelJSON, jsonRecord } from "./model-transport.ts";
 
 export const endpoint = z
   .string()
@@ -170,7 +170,7 @@ export async function providerJSON(
     throw new Error(
       "Configure a key for this provider in Settings. Embedding and vision endpoints must use the same provider as chat.",
     );
-  const modelId = (body as { model?: unknown })?.model;
+  const modelId = jsonRecord(body).model;
   if (capability === "chat") requireNemotron(modelId);
   else if (typeof modelId !== "string" || !modelId.trim())
     throw new Error(
@@ -178,99 +178,30 @@ export async function providerJSON(
         ? "Set an image-capable vision model in Settings → OCR & images. The chat model is text-only."
         : "Set an embedding or reranking model in Settings before using semantic search.",
     );
-  if (capability === "chat") body = nebiusToolSettings(url, body);
-  let response: Response;
-  await notifyModelObserver(() =>
-    observer?.onRequest?.({
-      url,
-      model: String(modelId ?? ""),
-      body,
-      at: Date.now(),
-    }),
-  );
-  try {
-    response = await fetcher(url, {
-      method: "POST",
-      headers: headers(settings, url),
-      body: JSON.stringify(body),
-      signal,
-    });
-  } catch (error) {
-    await notifyModelObserver(() =>
-      observer?.onError?.((error as Error).message, Date.now()),
-    );
-    if (capability === "embedding" && isLocal(url))
-      throw new Error(
-        `Could not reach the local embedding service at ${new URL(url).origin}. Start Ollama and pull ${settings.embeddingModel}, then test again.`,
-      );
-    throw error;
-  }
-  const requestId =
-    response.headers.get("x-request-id") ||
-    response.headers.get("request-id") ||
-    response.headers.get("x-nvidia-request-id") ||
-    response.headers.get("x-openai-request-id") ||
-    undefined;
-  if (!response.ok) {
-    const errorBody = await response.text().catch(() => "");
-    await notifyModelObserver(() =>
-      observer?.onResponse?.({
-        status: response.status,
-        requestId,
-        errorBody,
-        at: Date.now(),
-      }),
-    );
-    throw new Error(
-      response.status === 401 || response.status === 403
-        ? "The endpoint rejected the API key. Check your connection in Settings."
-        : response.status === 429
-          ? "The model is rate limiting requests. Try again shortly."
-          : response.status === 404 &&
-              capability === "embedding" &&
-              isLocal(url)
-            ? "The local embedding model is unavailable. Start Ollama and pull the model shown in Settings → Search & embeddings."
-            : capability === "vision"
-              ? `The vision endpoint returned ${response.status}. Choose an available image-capable model in Settings → OCR & images.`
-              : `The configured model endpoint returned ${response.status}. Check its URL and model ID.`,
-    );
-  }
-  try {
-    const result: any = await response.json();
-    const usage = result?.usage;
-    await notifyModelObserver(() =>
-      observer?.onResponse?.({
-        status: response.status,
-        requestId,
-        returnedModel:
-          typeof result?.model === "string" ? result.model : undefined,
-        responseId: typeof result?.id === "string" ? result.id : undefined,
-        finishReason:
-          typeof result?.choices?.[0]?.finish_reason === "string"
-            ? result.choices[0].finish_reason
-            : undefined,
-        usage,
-        promptTokens:
-          typeof usage?.prompt_tokens === "number"
-            ? usage.prompt_tokens
-            : undefined,
-        completionTokens:
-          typeof usage?.completion_tokens === "number"
-            ? usage.completion_tokens
-            : undefined,
-        body: result,
-        at: Date.now(),
-      }),
-    );
-    return result;
-  } catch (error) {
-    await notifyModelObserver(() =>
-      observer?.onError?.((error as Error).message, Date.now()),
-    );
-    throw error;
-  }
+  const localEmbedding = capability === "embedding" && isLocal(url);
+  return fetchModelJSON(fetcher, {
+    url,
+    model: String(modelId ?? ""),
+    body: capability === "chat" ? nebiusToolSettings(url, body) : body,
+    options: { headers: headers(settings, url), signal },
+    observer,
+    networkError: localEmbedding
+      ? `Could not reach the local embedding service at ${new URL(url).origin}. Start Ollama and pull ${settings.embeddingModel}, then test again.`
+      : undefined,
+    httpError: (status) => {
+      if (status === 401 || status === 403)
+        return "The endpoint rejected the API key. Check your connection in Settings.";
+      if (status === 429)
+        return "The model is rate limiting requests. Try again shortly.";
+      if (status === 404 && localEmbedding)
+        return "The local embedding model is unavailable. Start Ollama and pull the model shown in Settings → Search & embeddings.";
+      return capability === "vision"
+        ? `The vision endpoint returned ${status}. Choose an available image-capable model in Settings → OCR & images.`
+        : `The configured model endpoint returned ${status}. Check its URL and model ID.`;
+    },
+  });
 }
-export const parseJSON = (content: string) =>
+export const parseJSON = (content: string): unknown =>
   JSON.parse(
     content
       .replace(/<think>[\s\S]*?<\/think>/g, "")

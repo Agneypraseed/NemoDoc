@@ -1,4 +1,4 @@
-import { usesCitation } from "./citations";
+import { citedExcerpts } from "./citations";
 import type { Message, Source, PassageNote, Notebook } from "../types";
 
 export interface SavedAnswer {
@@ -6,11 +6,9 @@ export interface SavedAnswer {
   messages: Message[];
 }
 
-export function isCompletedAssistantAnswer(
-  answer: Message | undefined,
-): answer is Message {
+export function isCompletedAssistantAnswer(answer: Message) {
   return (
-    answer?.role === "assistant" &&
+    answer.role === "assistant" &&
     !!answer.content.trim() &&
     !answer.incomplete &&
     !answer.cancelled
@@ -51,7 +49,8 @@ export function saveAnswerToNotes(
 ): SavedAnswer | undefined {
   const answerIndex = messages.findIndex((message) => message.id === answerId);
   const answer = messages[answerIndex];
-  if (!isCompletedAssistantAnswer(answer) || answer.savedToNotes) return;
+  if (!answer || !isCompletedAssistantAnswer(answer) || answer.savedToNotes)
+    return;
 
   const question = messages
     .slice(0, answerIndex)
@@ -59,18 +58,19 @@ export function saveAnswerToNotes(
     .find((message) => message.role === "user" && message.content.trim());
   if (!question) return;
 
-  const cited = (answer.citations ?? []).filter((citation) => {
-    const source = sources.find(
-      (candidate) => candidate.id === citation.sourceId,
-    );
-    return (
-      !!source &&
-      Number.isInteger(citation.page) &&
-      citation.page >= 1 &&
-      citation.page <= source.pages.length &&
-      usesCitation(answer.content, citation, answer.citations ?? [])
-    );
-  });
+  const cited = citedExcerpts(answer.content, answer.citations ?? []).filter(
+    (citation) => {
+      const source = sources.find(
+        (candidate) => candidate.id === citation.sourceId,
+      );
+      return (
+        !!source &&
+        Number.isInteger(citation.page) &&
+        citation.page >= 1 &&
+        citation.page <= source.pages.length
+      );
+    },
+  );
   const unique = cited.filter(
     (citation, index) =>
       cited.findIndex(
@@ -188,7 +188,7 @@ export function editNotebookAnswer(
             notes:
               notebook.notes.slice(0, index) +
               newSection +
-              notebook.notes.slice(index + oldSection!.length),
+              notebook.notes.slice(index + oldSection.length),
             notesUpdatedAt: editedAt,
           }
         : {}),

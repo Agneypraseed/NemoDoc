@@ -1,0 +1,202 @@
+{
+  "server/agent-connections.ts": {
+    "complexity": {
+      "count": 1
+    }
+  },
+  "server/agent-delegation.ts": {
+    "complexity": {
+      "count": 1
+    }
+  },
+  "server/agent-monitor.ts": {
+    "complexity": {
+      "count": 1
+    }
+  },
+  "server/agent.ts": {
+    "complexity": {
+      "count": 6
+    }
+  },
+  "server/app.ts": {
+    "complexity": {
+      "count": 1
+    }
+  },
+  "server/features.ts": {
+    "complexity": {
+      "count": 1
+    }
+  },
+  "server/mcp/custom-evidence.ts": {
+    "complexity": {
+      "count": 1
+    }
+  },
+  "server/mcp/huggingface.ts": {
+    "complexity": {
+      "count": 1
+    }
+  },
+  "server/mcp/registry.ts": {
+    "complexity": {
+      "count": 1
+    }
+  },
+  "server/private-assistant.ts": {
+    "complexity": {
+      "count": 1
+    }
+  },
+  "server/semantic.ts": {
+    "complexity": {
+      "count": 1
+    }
+  },
+  "server/shortlist.ts": {
+    "complexity": {
+      "count": 1
+    }
+  },
+  "server/trace-dashboard.ts": {
+    "complexity": {
+      "count": 1
+    }
+  },
+  "server/trace-store.ts": {
+    "complexity": {
+      "count": 2
+    }
+  },
+  "server/workspace/application-research.ts": {
+    "complexity": {
+      "count": 3
+    }
+  },
+  "server/workspace/evidence.ts": {
+    "complexity": {
+      "count": 2
+    }
+  },
+  "server/workspace/repository.ts": {
+    "complexity": {
+      "count": 1
+    }
+  },
+  "server/workspace/service.ts": {
+    "complexity": {
+      "count": 4
+    }
+  },
+  "server/workspace/worker.ts": {
+    "complexity": {
+      "count": 3
+    }
+  },
+  "src/App.tsx": {
+    "complexity": {
+      "count": 6
+    }
+  },
+  "src/components/AgentActivityFeed.tsx": {
+    "complexity": {
+      "count": 4
+    }
+  },
+  "src/components/AgentConnections.tsx": {
+    "complexity": {
+      "count": 1
+    }
+  },
+  "src/components/AgentDashboard.tsx": {
+    "complexity": {
+      "count": 1
+    }
+  },
+  "src/components/AgentPanel.tsx": {
+    "complexity": {
+      "count": 2
+    }
+  },
+  "src/components/AgentTaskComposer.tsx": {
+    "complexity": {
+      "count": 1
+    }
+  },
+  "src/components/AssistantPanel.tsx": {
+    "complexity": {
+      "count": 1
+    }
+  },
+  "src/components/ConnectionSettings.tsx": {
+    "complexity": {
+      "count": 1
+    }
+  },
+  "src/components/ConversationComposer.tsx": {
+    "complexity": {
+      "count": 1
+    }
+  },
+  "src/components/EvidenceWorkflows.tsx": {
+    "complexity": {
+      "count": 2
+    }
+  },
+  "src/components/McpConnections.tsx": {
+    "complexity": {
+      "count": 1
+    }
+  },
+  "src/components/Reader.tsx": {
+    "complexity": {
+      "count": 1
+    }
+  },
+  "src/components/ResearchReportReader.tsx": {
+    "complexity": {
+      "count": 1
+    }
+  },
+  "src/components/StudyStudio.tsx": {
+    "complexity": {
+      "count": 1
+    }
+  },
+  "src/components/WebResearchConnection.tsx": {
+    "complexity": {
+      "count": 1
+    }
+  },
+  "src/home/ProductPreview.tsx": {
+    "complexity": {
+      "count": 1
+    }
+  },
+  "src/lib/agent-feed.ts": {
+    "complexity": {
+      "count": 1
+    }
+  },
+  "src/lib/backup.ts": {
+    "complexity": {
+      "count": 1
+    }
+  },
+  "src/lib/documents.ts": {
+    "complexity": {
+      "count": 1
+    }
+  },
+  "src/lib/research-report.ts": {
+    "complexity": {
+      "count": 2
+    }
+  },
+  "src/lib/visible-answer.ts": {
+    "complexity": {
+      "count": 1
+    }
+  }
+}

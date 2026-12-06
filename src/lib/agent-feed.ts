@@ -4,13 +4,13 @@ import type { TraceDetail, TraceEvent, TraceSpan } from "../trace-types";
 
 export type FeedStatus =
   "running" | "completed" | "failed" | "interrupted" | "rejected";
-export interface FeedSource {
+export type FeedSource = {
   title: string;
   url?: string;
-  excerpt?: string;
-  citationId?: number;
-  candidate: boolean;
-}
+} & (
+  | { candidate: true; excerpt?: string; citationId?: never }
+  | { candidate: false; excerpt: string; citationId: number }
+);
 export interface FeedAction {
   id: string;
   tool: string;
@@ -56,17 +56,9 @@ const status = (value: unknown): FeedStatus =>
 
 export function publicSourceUrl(value: unknown): string | undefined {
   if (typeof value !== "string") return;
-  try {
-    const url = new URL(value);
-    if (
-      ["https:", "http:"].includes(url.protocol) &&
-      !url.username &&
-      !url.password
-    )
-      return url.href;
-  } catch {
-    /* A malformed provider URL is shown as plain source text. */
-  }
+  const url = URL.parse(value);
+  if (url && /^https?:$/.test(url.protocol) && !url.username && !url.password)
+    return url.href;
 }
 
 const labels: Record<string, [string, string]> = {
@@ -125,39 +117,63 @@ export const feedStageLabels: Record<string, string> = {
   synthesizing: "Preparing findings",
 };
 
-function sourceRows(value: unknown): FeedSource[] {
+function sourceRow(value: unknown, candidate: boolean): FeedSource[] {
+  const row = record(value);
+  const title = text(row.sourceName ?? row.title, 250);
+  if (!title) return [];
+  const source = { title, url: publicSourceUrl(row.url) };
+  const excerpt = text(row.text ?? row.snippet, 1600);
+  if (candidate) return [{ ...source, candidate, excerpt }];
+  const id = row.id;
+  return typeof id === "number" && id > 0 && Number.isInteger(id) && excerpt
+    ? [{ ...source, candidate, excerpt, citationId: id }]
+    : [];
+}
+
+const retrievalTools = new Set([
+  "search_web",
+  "read_web",
+  "read_web_page",
+  "read_passage",
+  "search_sources",
+  "read_file",
+]);
+function toolSources(
+  tool: string,
+  value: unknown,
+  state: FeedStatus,
+): FeedSource[] | undefined {
   const output = record(value);
-  const candidates = Array.isArray(output.candidates)
-    ? output.candidates
-    : undefined;
-  const rows =
-    candidates ??
-    (Array.isArray(value)
-      ? value
-      : output.citation
-        ? [output.citation]
-        : [value]);
-  return rows.slice(0, 30).flatMap((item) => {
-    const row = record(item);
-    const title = text(row.sourceName ?? row.title, 250);
-    const citationId =
-      typeof row.id === "number" && row.id > 0 && Number.isInteger(row.id)
-        ? row.id
-        : undefined;
-    const excerpt = text(row.text ?? row.snippet, 1600);
-    if (!title || (!candidates && (!citationId || !excerpt))) return [];
-    return [
-      {
-        title,
-        url: publicSourceUrl(row.url),
-        excerpt,
-        citationId: candidates ? undefined : citationId,
-        candidate: !!candidates,
-      },
-    ];
+  // Only retrieval results with valid citation IDs can be evidence.
+  if (retrievalTools.has(tool)) {
+    if (Array.isArray(output.candidates))
+      return output.candidates
+        .slice(0, 30)
+        .flatMap((row) => sourceRow(row, true));
+    const records = Array.isArray(value) ? value : [output.citation || value];
+    return records.slice(0, 30).flatMap((row) => sourceRow(row, false));
+  }
+  if (
+    !/^mcp_\d+_/.test(tool) ||
+    state !== "completed" ||
+    !Array.isArray(output.items)
+  )
+    return;
+  return output.items.slice(0, 30).flatMap((item) => {
+    const { evidence } = record(item);
+    return typeof evidence === "boolean" ? sourceRow(item, !evidence) : [];
   });
 }
 
+function argumentsRecord(value: unknown) {
+  if (typeof value !== "string") return record(value);
+  try {
+    return record(JSON.parse(value));
+  } catch {
+    // The corresponding result supplies the recorded error for bad arguments.
+    return {};
+  }
+}
 /** Builds only public action summaries; model request/response text is deliberately excluded. */
 export function buildAgentFeed(
   detail?: TraceDetail,
@@ -169,6 +185,8 @@ export function buildAgentFeed(
     detail?.spans.map((span) => [span.spanId, span]) ?? [],
   );
   const groups = new Map<string, FeedAgent>();
+  const terminal =
+    detail && detail.status !== "running" && detail.status !== "queued";
   const delegatesBySpan = new Map(
     (run?.agents ?? []).flatMap((agent) =>
       agent.spanId ? [[agent.spanId, agent] as const] : [],
@@ -179,9 +197,7 @@ export function buildAgentFeed(
     name: "Assistant",
     kind: "assistant",
     status: status(
-      detail && !["running", "queued"].includes(detail.status)
-        ? detail.status
-        : (run?.status ?? detail?.status ?? "running"),
+      terminal ? detail.status : (run?.status ?? detail?.status ?? "running"),
     ),
     stage: run?.stage,
     at: run?.startedAt ?? detail?.startedAt ?? detail?.createdAt ?? 0,
@@ -236,8 +252,8 @@ export function buildAgentFeed(
       if (!span) break;
       const id =
         delegatesBySpan.get(span.spanId)?.id ?? text(span.attributes.agentId);
-      if (id && groups.has(id)) return groups.get(id)!;
-      if (groups.has(span.spanId)) return groups.get(span.spanId)!;
+      const owner = groups.get(id || span.spanId) ?? groups.get(span.spanId);
+      if (owner) return owner;
       spanId = span.parentSpanId;
     }
     return assistant;
@@ -279,13 +295,7 @@ export function buildAgentFeed(
       group.actions.push(action);
     }
     if (event.type === "tool.call") {
-      let args = record(event.payload.arguments);
-      try {
-        if (typeof event.payload.arguments === "string")
-          args = record(JSON.parse(event.payload.arguments));
-      } catch {
-        /* Invalid tool arguments are represented by the recorded error. */
-      }
+      const args = argumentsRecord(event.payload.arguments);
       action.query = text(args.query);
       if (/^mcp_\d+_/.test(tool))
         action.summary = text(event.payload.serverName);
@@ -295,48 +305,22 @@ export function buildAgentFeed(
       action.status = result.error ? "failed" : status(event.payload.status);
       action.label = actionLabel(tool, false);
       action.summary = text(event.payload.summary ?? result.error);
-      if (
-        /^mcp_\d+_/.test(tool) &&
-        action.status === "completed" &&
-        Array.isArray(result.items)
-      ) {
-        action.sources = result.items.slice(0, 30).flatMap((item) => {
-          const row = record(item);
-          if (row.evidence === true) return sourceRows(row);
-          if (row.evidence === false) return sourceRows({ candidates: [row] });
-          return [];
-        });
-      }
-      // Only retrieval tools can yield evidence rows; writes and drafts never become evidence.
-      if (
-        [
-          "search_web",
-          "read_web",
-          "read_web_page",
-          "read_passage",
-          "search_sources",
-          "read_file",
-        ].includes(tool)
-      )
-        action.sources = sourceRows(event.payload.result);
+      action.sources =
+        toolSources(tool, event.payload.result, action.status) ??
+        action.sources;
     }
   }
   for (const action of actions.values()) {
+    if (action.status !== "running") continue;
     const span = spans.get(action.id);
-    if (action.status === "running" && span && span.status !== "running") {
+    if (span && span.status !== "running") {
       action.status = status(span.status);
       action.summary = text(span.error);
-      action.label = actionLabel(action.tool, false);
-    }
-    if (
-      action.status === "running" &&
-      detail &&
-      !["running", "queued"].includes(detail.status)
-    ) {
+    } else if (terminal) {
       action.status = "interrupted";
       action.summary = "No completion was recorded for this action.";
-      action.label = actionLabel(action.tool, false);
     }
+    action.label = actionLabel(action.tool, action.status === "running");
   }
   if (!actions.size)
     for (const [index, step] of (run?.steps ?? []).entries()) {
@@ -351,14 +335,9 @@ export function buildAgentFeed(
         sources: [],
       });
     }
-  for (const group of groups.values()) {
-    if (
-      group.status === "running" &&
-      detail &&
-      !["running", "queued"].includes(detail.status)
-    )
-      group.status = "interrupted";
-  }
+  if (terminal)
+    for (const group of groups.values())
+      if (group.status === "running") group.status = "interrupted";
   return [...groups.values()]
     .filter(
       (group) =>

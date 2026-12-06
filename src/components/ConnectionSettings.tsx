@@ -2,7 +2,7 @@ import { useEffect, useState } from "react";
 import { Check, LoaderCircle } from "lucide-react";
 import { apiJSON } from "../lib/api";
 import { modelName } from "../lib/appearance";
-import { modelModality, modelOptionLabel } from "../lib/model-modality";
+import { modelOptionLabel } from "../lib/model-modality";
 import type { ConnectionSettings as Settings } from "../types";
 
 export function ConnectionSettings({ onSaved }: { onSaved: () => void }) {

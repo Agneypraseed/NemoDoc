@@ -42,34 +42,29 @@ const statusLabels = {
 };
 const maxTimelineEvents = 50_000;
 
-export function AgentActivityFeed({
-  notebookId,
-  traceId,
-  run,
-  active,
-  showExport = true,
-  onDetail,
-  onEventPage,
-}: {
+interface TraceActivityOptions {
   notebookId: string;
   traceId?: string;
-  run?: AgentRun;
   active?: boolean;
-  showExport?: boolean;
   onDetail?: (detail: TraceDetail) => void;
   onEventPage?: (page: TraceEventPage) => void;
-}) {
+}
+
+export function useTraceActivity({
+  notebookId,
+  traceId,
+  active,
+  onDetail,
+  onEventPage,
+}: TraceActivityOptions) {
   const [detail, setDetail] = useState<TraceDetail>();
-  const [events, setEvents] = useState<TraceEvent[]>([]);
+  const [page, setPage] = useState<TraceEventPage>();
   const [error, setError] = useState("");
   const [loading, setLoading] = useState(!!traceId);
-  const [exporting, setExporting] = useState(false);
   const [limited, setLimited] = useState(false);
   const [revision, setRevision] = useState(0);
-  const activeRef = useRef(
-    active ?? (run ? run.status === "running" : undefined),
-  );
-  activeRef.current = active ?? (run ? run.status === "running" : undefined);
+  const activeRef = useRef(active);
+  activeRef.current = active;
   useEffect(() => {
     const controller = new AbortController();
     let timer: ReturnType<typeof setTimeout> | undefined;
@@ -78,7 +73,7 @@ export function AgentActivityFeed({
     let nextPublishAt = 0;
     const saved = new Map<string, TraceEvent>();
     setDetail(undefined);
-    setEvents([]);
+    setPage(undefined);
     setError("");
     setLimited(false);
     setLoading(!!traceId);
@@ -132,21 +127,24 @@ export function AgentActivityFeed({
             reachedLimit ||
             performance.now() >= nextPublishAt
           ) {
-            const events = [...saved.values()];
-            setEvents(events);
-            onEventPage?.({
+            const snapshot = {
               ...page,
-              events,
+              events: [...saved.values()],
               nextCursor: cursor,
               hasMore: page.hasMore || overflow,
-            });
+            };
+            setPage(snapshot);
+            onEventPage?.(snapshot);
             nextPublishAt = performance.now() + 500;
           }
           if (!page.hasMore) break;
         }
         setError("");
       } catch (cause) {
-        if (!controller.signal.aborted) setError((cause as Error).message);
+        if (!controller.signal.aborted)
+          setError(
+            cause instanceof Error ? cause.message : "Activity is unavailable.",
+          );
       } finally {
         if (!controller.signal.aborted) {
           setLoading(false);
@@ -165,25 +163,46 @@ export function AgentActivityFeed({
     detail?.notebookId === notebookId && detail.traceId === traceId
       ? detail
       : undefined;
+  return {
+    detail: currentDetail,
+    page: currentDetail ? page : undefined,
+    error,
+    loading,
+    limited,
+    retry: () => setRevision((value) => value + 1),
+  };
+}
+
+export function AgentActivityFeed({
+  notebookId,
+  traceId,
+  run,
+  active,
+  showExport = true,
+  onDetail,
+  onEventPage,
+}: TraceActivityOptions & { run?: AgentRun; showExport?: boolean }) {
+  const { detail, page, error, loading, limited, retry } = useTraceActivity({
+    notebookId,
+    traceId,
+    active: active ?? (run ? run.status === "running" : undefined),
+    onDetail,
+    onEventPage,
+  });
+  const [exportError, setExportError] = useState("");
+  const [exporting, setExporting] = useState(false);
   const currentRun = run?.notebookId === notebookId ? run : undefined;
   const groups = useMemo(
-    () =>
-      buildAgentFeed(
-        currentDetail,
-        events.filter(
-          (event) =>
-            event.notebookId === notebookId && event.traceId === traceId,
-        ),
-        currentRun,
-      ),
-    [currentDetail, events, currentRun, notebookId, traceId],
+    () => buildAgentFeed(detail, page?.events ?? [], currentRun),
+    [detail, page, currentRun],
   );
-  const running = currentDetail
-    ? ["running", "queued"].includes(currentDetail.status)
+  const running = detail
+    ? ["running", "queued"].includes(detail.status)
     : (active ?? currentRun?.status === "running");
   const exportTrace = async () => {
     if (!traceId) return;
     setExporting(true);
+    setExportError("");
     try {
       const result = await readCompleteTrace(notebookId, traceId);
       download(
@@ -193,7 +212,9 @@ export function AgentActivityFeed({
         `agent-trace-${traceId}.json`,
       );
     } catch (cause) {
-      setError((cause as Error).message);
+      setExportError(
+        cause instanceof Error ? cause.message : "Trace export failed.",
+      );
     } finally {
       setExporting(false);
     }
@@ -228,11 +249,7 @@ export function AgentActivityFeed({
       {error && (
         <p className="agent-feed-error" role="alert">
           Could not refresh activity. {error}{" "}
-          <button
-            type="button"
-            className="text-button"
-            onClick={() => setRevision((value) => value + 1)}
-          >
+          <button type="button" className="text-button" onClick={retry}>
             Retry
           </button>
         </p>
@@ -243,7 +260,12 @@ export function AgentActivityFeed({
           the technical trace in the dashboard to inspect later events.
         </p>
       )}
-      {loading && !events.length && !run?.steps.length ? (
+      {exportError && (
+        <p className="agent-feed-error" role="alert">
+          {exportError}
+        </p>
+      )}
+      {loading && !page?.events.length && !run?.steps.length ? (
         <p className="agent-feed-note" role="status">
           Loading saved activity…
         </p>
@@ -254,9 +276,9 @@ export function AgentActivityFeed({
           ))}
         </ol>
       )}
-      {currentDetail && (
+      {detail && (
         <p className="agent-feed-persistence">
-          {currentDetail.persistence === "persisted"
+          {detail.persistence === "persisted"
             ? "Trace saved to this notebook"
             : "Trace saved locally · database sync unavailable"}
         </p>

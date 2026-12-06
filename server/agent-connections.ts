@@ -24,7 +24,7 @@ import {
   type SmtpConnection,
 } from "./smtp.ts";
 import type { ModelRequestObserver } from "./model-observer.ts";
-import { notifyModelObserver } from "./model-observer.ts";
+import { fetchModelJSON, jsonRecord } from "./model-transport.ts";
 
 const secret = z.string().trim().max(2048).optional();
 export const connectionInput = z.discriminatedUnion("section", [
@@ -203,9 +203,7 @@ export class AgentConnectionStore {
       ...previous,
       ...fields,
       apiKey: clearApiKey ? "" : apiKey || (retain ? previous.apiKey : ""),
-      ...(section === "model"
-        ? { tested: false }
-        : { revision: randomUUID() }),
+      ...(section === "model" ? { tested: false } : { revision: randomUUID() }),
     };
     Object.assign(previous, next);
     this.flush();
@@ -269,9 +267,10 @@ export class AgentConnectionStore {
     observer?: ModelRequestObserver,
     connectionOverride?: { baseUrl: string; model: string; apiKey: string },
   ) {
+    const configModel = jsonRecord(body).model;
     if (connectionOverride) {
       endpoint.parse(connectionOverride.baseUrl);
-      if ((body as { model?: unknown })?.model !== connectionOverride.model)
+      if (configModel !== connectionOverride.model)
         throw new Error(
           "Research requests must use the approved profile model.",
         );
@@ -280,113 +279,40 @@ export class AgentConnectionStore {
     if (!c.apiKey && !isLocal(c.baseUrl))
       throw new Error("Save an API key for the agent model.");
     const url = c.baseUrl.replace(/\/$/, "") + "/chat/completions";
-    const model = String((body as { model?: unknown })?.model ?? "");
+    const model = String(configModel ?? "");
     body = nebiusToolSettings(url, body);
     if (
       new URL(c.baseUrl).hostname === "api.openai.com" &&
       body &&
       typeof body === "object"
     ) {
-      const request = { ...body } as Record<string, unknown>;
+      const request = jsonRecord(body);
       if (!Array.isArray(request.tools) || !request.tools.length)
         delete request.tool_choice;
+      if (/^gpt-5(?:[.-]|$)/.test(model) && "max_tokens" in request) {
+        request.max_completion_tokens ??= request.max_tokens;
+        delete request.max_tokens;
+      }
       body = request;
     }
-    if (
-      new URL(c.baseUrl).hostname === "api.openai.com" &&
-      /^gpt-5(?:[.-]|$)/.test(model) &&
-      body &&
-      typeof body === "object" &&
-      "max_tokens" in body
-    ) {
-      const { max_tokens, ...rest } = body as Record<string, unknown>;
-      body = {
-        ...rest,
-        max_completion_tokens: rest.max_completion_tokens ?? max_tokens,
-      };
-    }
-    await notifyModelObserver(() =>
-      observer?.onRequest?.({
-        url,
-        model,
-        body,
-        at: Date.now(),
-      }),
-    );
-    let response: Response;
-    try {
-      response = await fetcher(url, {
-        method: "POST",
+    return fetchModelJSON(fetcher, {
+      url,
+      model,
+      body,
+      observer,
+      options: {
         headers: {
           "Content-Type": "application/json",
           ...(c.apiKey ? { Authorization: `Bearer ${c.apiKey}` } : {}),
         },
-        body: JSON.stringify(body),
         signal,
         redirect: "error",
-      });
-    } catch (error) {
-      await notifyModelObserver(() =>
-        observer?.onError?.((error as Error).message, Date.now()),
-      );
-      throw error;
-    }
-    const requestId =
-      response.headers.get("x-request-id") ||
-      response.headers.get("request-id") ||
-      response.headers.get("x-nvidia-request-id") ||
-      response.headers.get("x-openai-request-id") ||
-      undefined;
-    if (!response.ok) {
-      const errorBody = await response.text().catch(() => "");
-      await notifyModelObserver(() =>
-        observer?.onResponse?.({
-          status: response.status,
-          requestId,
-          errorBody,
-          at: Date.now(),
-        }),
-      );
-      throw new Error(
-        response.status >= 500
-          ? `Agent model returned HTTP ${response.status}. The provider could not complete the request. Test this model again or choose another tested model in a new reviewed plan.`
-          : `Agent model returned HTTP ${response.status}. Check its connection and tool support.`,
-      );
-    }
-    try {
-      const result: any = await response.json();
-      const usage = result?.usage;
-      await notifyModelObserver(() =>
-        observer?.onResponse?.({
-          status: response.status,
-          requestId,
-          returnedModel:
-            typeof result?.model === "string" ? result.model : undefined,
-          responseId: typeof result?.id === "string" ? result.id : undefined,
-          finishReason:
-            typeof result?.choices?.[0]?.finish_reason === "string"
-              ? result.choices[0].finish_reason
-              : undefined,
-          usage,
-          promptTokens:
-            typeof usage?.prompt_tokens === "number"
-              ? usage.prompt_tokens
-              : undefined,
-          completionTokens:
-            typeof usage?.completion_tokens === "number"
-              ? usage.completion_tokens
-              : undefined,
-          body: result,
-          at: Date.now(),
-        }),
-      );
-      return result;
-    } catch (error) {
-      await notifyModelObserver(() =>
-        observer?.onError?.((error as Error).message, Date.now()),
-      );
-      throw error;
-    }
+      },
+      httpError: (status) =>
+        status >= 500
+          ? `Agent model returned HTTP ${status}. The provider could not complete the request. Test this model again or choose another tested model in a new reviewed plan.`
+          : `Agent model returned HTTP ${status}. Check its connection and tool support.`,
+    });
   }
   async send(
     fetcher: typeof fetch,

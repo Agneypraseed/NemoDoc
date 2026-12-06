@@ -12,9 +12,7 @@ import assert from "node:assert/strict";
 import type { Notebook, Source } from "../src/types.ts";
 import type { WorkflowRun } from "../src/workspace-types.ts";
 import {
-  researchReportMarkdown,
   researchReportDocument,
-  agentReportMarkdown,
   saveResearchToNotes,
 } from "../src/lib/research-report.ts";
 import { createBackup, readBackup } from "../src/lib/backup.ts";
@@ -150,15 +148,12 @@ test("save research appends question, report and cited evidence while preserving
 });
 
 test("failed report exports preserve completed findings without presenting a successful synthesis", () => {
-  const markdown = researchReportMarkdown(
-    {
-      ...run,
-      status: "failed",
-      error: "Reviewer unavailable",
-      answer: "Unfinished synthesis",
-    },
-    true,
-  );
+  const { markdown } = researchReportDocument({
+    ...run,
+    status: "failed",
+    error: "Reviewer unavailable",
+    answer: "Unfinished synthesis",
+  });
   assert.match(markdown, /Partial findings/);
   assert.match(markdown, /Reviewer unavailable/);
   assert.match(markdown, /Original \[1\]/);
@@ -379,14 +374,6 @@ test("a saved or downloaded comparison includes the complete cited chunks, curre
   });
   const history = [falseRun, oldRun];
   const doc = researchReportDocument(later, { sources: [source], history });
-  assert.equal(
-    researchReportMarkdown(later, { sources: [source], history }),
-    doc.markdown,
-  );
-  assert.equal(
-    agentReportMarkdown(later, { sources: [source], history }),
-    doc.markdown,
-  );
   assert.equal(
     saveResearchToNotes(notebook, later, [source], history)!.notes,
     notebook.notes + "\n\n" + doc.markdown + "\n",

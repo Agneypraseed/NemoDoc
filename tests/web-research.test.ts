@@ -4,7 +4,7 @@ import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { WebResearch } from "../server/workspace/web-research.ts";
-import { webProvider, type WebProvider } from "../src/web-research-types.ts";
+import { webProvider } from "../src/web-research-types.ts";
 
 const url = "https://93.184.216.34/research";
 const text = "Page evidence. ".repeat(1000);

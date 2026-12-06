@@ -442,7 +442,17 @@ test("routing metadata survives persistence and trace export without leaking pro
       0,
       500,
     );
-    assert.ok(plannerEvents.events.some((e) => e.type === "model.request"));
+    assert.ok(
+      plannerEvents.events.some(
+        (e) =>
+          e.type === "model.request" && typeof e.payload.model === "string",
+      ),
+    );
+    assert.ok(
+      plannerEvents.events.some(
+        (e) => e.type === "model.response" && e.payload.httpStatus === 200,
+      ),
+    );
     assert.ok(plannerEvents.events.some((e) => e.type === "plan.validated"));
     const run = await service.queue({ ...input, teamPlan: plan });
     await new WorkspaceWorker(service, fetcher, traces).tick();

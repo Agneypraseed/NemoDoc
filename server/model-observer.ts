@@ -1,3 +1,5 @@
+import type { TraceSpanHandle } from "./trace-store.ts";
+
 export interface ModelRequestDetails {
   url: string;
   model: string;
@@ -23,6 +25,33 @@ export interface ModelRequestObserver {
   onRequest?(details: ModelRequestDetails): unknown | Promise<unknown>;
   onResponse?(details: ModelResponseDetails): unknown | Promise<unknown>;
   onError?(error: string, at: number): unknown | Promise<unknown>;
+}
+
+export function traceModelObserver(
+  span: Pick<TraceSpanHandle, "event"> | undefined,
+  onReturnedModel?: (model: string | undefined) => void,
+): ModelRequestObserver | undefined {
+  if (!span) return;
+  return {
+    onRequest: ({ url, model, body, at }) =>
+      span.event("model.request", {
+        url,
+        model,
+        configuredModel: model,
+        request: body,
+        requestedAt: at,
+      }),
+    onResponse: ({ status, body, at, ...response }) => {
+      onReturnedModel?.(response.returnedModel);
+      return span.event("model.response", {
+        ...response,
+        httpStatus: status,
+        response: body,
+        at,
+      });
+    },
+    onError: (error) => span.event("model.error", { error }),
+  };
 }
 
 export async function notifyModelObserver(

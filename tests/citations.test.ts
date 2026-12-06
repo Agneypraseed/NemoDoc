@@ -4,6 +4,7 @@ import {
   normalizeCitations,
   citationMarkdown,
   usesCitation,
+  citedExcerpts,
 } from "../src/lib/citations.ts";
 const citations = [
   { id: 2, page: 323, sourceId: "book", sourceName: "MML.pdf", text: "PCA" },
@@ -42,5 +43,15 @@ test("live Nemotron page-qualified and grouped citations resolve only to matchin
   assert.equal(
     usesCitation("External [2](https://example.com)", citations[0], citations),
     false,
+  );
+});
+
+test("one citation scan selects each referenced excerpt and leaves rejected groups out", () => {
+  assert.deepEqual(
+    citedExcerpts(
+      "Keep [2,3,p.323] and [2]. Ignore [2,4,p.323], [4,999] and [4](https://example.test).",
+      citations,
+    ),
+    citations.slice(0, 2),
   );
 });

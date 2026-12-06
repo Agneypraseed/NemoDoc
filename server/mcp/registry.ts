@@ -14,7 +14,7 @@ import {
 } from "node:fs";
 import path from "node:path";
 import { z } from "zod";
-import { Validator, type Schema } from "@cfworker/json-schema";
+import { Validator } from "@cfworker/json-schema";
 import {
   mcpGrantSchema,
   mcpToolName,
@@ -431,7 +431,7 @@ export class McpResearchRegistry {
       .map((t) => ({
         name: t.name,
         description: (t.description ?? "").slice(0, 1500),
-        inputSchema: t.inputSchema as McpTool["inputSchema"],
+        inputSchema: t.inputSchema,
       }))
       .sort((a, b) => a.name.localeCompare(b.name));
     const wire = JSON.stringify(tools);
@@ -526,9 +526,7 @@ export class McpResearchRegistry {
       );
     if (
       c.kind === "custom" &&
-      !new Validator(allowed.inputSchema as Schema, "2020-12", true).validate(
-        args,
-      ).valid
+      !new Validator(allowed.inputSchema, "2020-12", true).validate(args).valid
     )
       throw new Error(
         "MCP tool arguments do not match its approved input schema.",
@@ -563,7 +561,7 @@ export class McpResearchRegistry {
         );
         if (result.isError) throw new Error("MCP tool returned an error.");
         if (c.kind === "arxiv")
-          return result.structuredContent as unknown as McpResearchResult;
+          return result.structuredContent as McpResearchResult;
         return customEvidence(result, c, name);
       });
       check();

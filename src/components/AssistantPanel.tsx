@@ -8,7 +8,6 @@ import {
   type KeyboardEvent,
   type PointerEvent,
   type ReactNode,
-  type CSSProperties,
 } from "react";
 import {
   GripVertical,
@@ -232,7 +231,7 @@ export function AssistantPanel({
           ...(floating && resizable && size
             ? { width: size.width, height: size.height }
             : {}),
-        } as CSSProperties
+        }
       }
     >
       <div className="margin-header">

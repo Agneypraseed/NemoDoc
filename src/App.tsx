@@ -48,7 +48,7 @@ import { Modal } from "./components/Modal";
 import { importDocument } from "./lib/documents";
 import { download, storage } from "./lib/storage";
 import { streamChat } from "./lib/chat";
-import { citationMarkdown, usesCitation } from "./lib/citations";
+import { citationMarkdown, citedExcerpts } from "./lib/citations";
 import { exportNotebookNotes } from "./lib/notes-export";
 import {
   editNotebookAnswer,
@@ -131,6 +131,40 @@ type VoiceRecognitionLike = {
 };
 type VoiceRecognitionConstructor = new () => VoiceRecognitionLike;
 
+type AnswerDestination =
+  | { kind: "notebook"; notebookId: string }
+  | { kind: "passage"; notebookId: string; noteId: string };
+
+function answerTurn(
+  question: string,
+  userMetadata?: Pick<Message, "originalPrompt">,
+  answerMetadata?: Pick<Message, "showPages">,
+): { user: Message; answer: Message } {
+  return {
+    user: {
+      id: crypto.randomUUID(),
+      role: "user",
+      content: question,
+      ...userMetadata,
+    },
+    answer: {
+      id: crypto.randomUUID(),
+      role: "assistant",
+      content: "",
+      citations: [],
+      incomplete: true,
+      ...answerMetadata,
+    },
+  };
+}
+
+function chatHistory(messages: Message[]) {
+  return messages
+    .filter((message) => message.content && !message.incomplete)
+    .slice(-12)
+    .map(({ role, content }) => ({ role, content: content.slice(0, 16000) }));
+}
+
 function getVoiceRecognitionConstructor():
   VoiceRecognitionConstructor | undefined {
   if (typeof window === "undefined") return undefined;
@@ -164,17 +198,10 @@ function SavedAnswerCard({
     (question.originalPrompt ?? question.content)
       .split("\n\nSelected passage from ")[0]
       .trim() || "Saved answer";
-  const citations = (answer.citations ?? []).filter((citation) => {
-    const source = sources.find(
-      (candidate) => candidate.id === citation.sourceId,
-    );
-    return (
-      source &&
-      citation.page >= 1 &&
-      citation.page <= source.pages.length &&
-      usesCitation(answer.content, citation, answer.citations ?? [])
-    );
-  });
+  const citations = availableCitations(
+    citedExcerpts(answer.content, answer.citations ?? []),
+    sources,
+  );
 
   return (
     <details className="saved-answer-card" id={`saved-answer-${answer.id}`}>
@@ -318,7 +345,6 @@ export default function App() {
   const [notesView, setNotesView] = useState<
     "answers" | "highlights" | "scratchpad"
   >("answers");
-  const [historyVersion, setHistoryVersion] = useState(0);
   const undoStack = useRef<Annotation[][]>([]),
     redoStack = useRef<Annotation[][]>([]);
   const lastEdit = useRef({ key: "", time: 0 });
@@ -399,8 +425,7 @@ export default function App() {
   const input = useRef<HTMLInputElement>(null),
     composer = useRef<HTMLTextAreaElement>(null),
     chatBottom = useRef<HTMLDivElement>(null);
-  const abort = useRef<AbortController>(null),
-    streaming = useRef(false);
+  const abort = useRef<AbortController>(null);
   const activeNotebookRef = useRef(activeId);
   activeNotebookRef.current = activeId;
   const importingRef = useRef(false);
@@ -816,7 +841,6 @@ export default function App() {
       .replaceAnnotations(annotations, next)
       .catch(reportStorageError);
     setAnnotations(next);
-    setHistoryVersion((v) => v + 1);
   };
   const undoAnnotation = () => {
     const previous = undoStack.current.pop();
@@ -827,7 +851,6 @@ export default function App() {
       .catch(reportStorageError);
     setAnnotations(previous);
     lastEdit.current.key = "";
-    setHistoryVersion((v) => v + 1);
   };
   const redoAnnotation = () => {
     const next = redoStack.current.pop();
@@ -837,7 +860,6 @@ export default function App() {
       .replaceAnnotations(annotations, next)
       .catch(reportStorageError);
     setAnnotations(next);
-    setHistoryVersion((v) => v + 1);
   };
   const updateSource = (
     id: string,
@@ -866,30 +888,6 @@ export default function App() {
     setNotesView("highlights");
     setTab("notes");
     setPanelOpen(true);
-  };
-  const askSelection = (
-    quote: string,
-    selectedPage: number,
-    question?: string,
-    anchorY?: number,
-    rects?: Rect[],
-  ) => {
-    if (!source) return;
-    const selected = {
-      quote,
-      page: selectedPage,
-      sourceId: source.id,
-      anchorY,
-      rects,
-    };
-    if (question) {
-      void send(question, undefined, selected);
-      return;
-    }
-    setContext(selected);
-    setTab("chat");
-    setDraft("");
-    setTimeout(() => composer.current?.focus(), 0);
   };
   const addFiles = async (files: FileList | File[]) => {
     if (!notebook || importingRef.current) return;
@@ -980,7 +978,6 @@ export default function App() {
       );
       undoStack.current = [];
       redoStack.current = [];
-      setHistoryVersion((v) => v + 1);
       setCompareId((id) => (id === value.id ? "" : id));
       if (
         activeNavigation.current.activeId === value.notebookId &&
@@ -1218,6 +1215,86 @@ export default function App() {
       .find((message) => message.role === "assistant");
     setPassageScrollTarget(answer?.id);
   };
+  const readAnswer = (
+    body: Parameters<typeof streamChat>[0],
+    signal: AbortSignal,
+    answer: Message,
+    refresh: () => void,
+  ) =>
+    streamChat(
+      body,
+      signal,
+      (text) => {
+        answer.content += text;
+        refresh();
+      },
+      (citations) => {
+        answer.citations = citations;
+        refresh();
+      },
+      (info) =>
+        setRetrievalInfo(info.warning || `Sources retrieved by ${info.mode}`),
+    );
+  const runAnswer = async (
+    destination: AnswerDestination,
+    answer: Message,
+    execute: (signal: AbortSignal, refresh: () => void) => Promise<void>,
+  ) => {
+    const refresh = (final = false, discard = false) =>
+      setNotebooks((list) =>
+        list.map((notebook) => {
+          if (notebook.id !== destination.notebookId) return notebook;
+          const next = {
+            ...notebook,
+            messages: updateStreamedAnswer(notebook.messages, answer, discard),
+            ...(destination.kind === "passage" && {
+              passageNotes: (notebook.passageNotes ?? []).map((note) =>
+                note.id === destination.noteId
+                  ? {
+                      ...note,
+                      messages: updateStreamedAnswer(note.messages, answer),
+                    }
+                  : note,
+              ),
+            }),
+          };
+          if (final || destination.kind === "passage")
+            void storage.notebook(next).catch(reportStorageError);
+          return next;
+        }),
+      );
+    const controller = new AbortController();
+    abort.current = controller;
+    setBusy(true);
+    setStreamingMessageId(answer.id);
+    let discard = false;
+    try {
+      await execute(controller.signal, refresh);
+    } catch (error) {
+      discard = destination.kind === "notebook" && !answer.content;
+      if (error instanceof Error && error.name === "AbortError") {
+        if (destination.kind === "passage") answer.cancelled = true;
+      } else {
+        const message =
+          error instanceof Error
+            ? error.message
+            : destination.kind === "passage"
+              ? "Unable to answer this passage question."
+              : "Unable to send this question.";
+        if (destination.kind === "passage") answer.error = message;
+        if (
+          destination.kind === "notebook" ||
+          !message.toLowerCase().includes("selection could not be matched")
+        )
+          setChatError(message);
+      }
+    } finally {
+      refresh(true, discard);
+      abort.current = null;
+      setBusy(false);
+      setStreamingMessageId("");
+    }
+  };
   const sendPassage = async (
     question: string,
     selected: NonNullable<typeof context>,
@@ -1225,25 +1302,13 @@ export default function App() {
     replaceMessageIds: string[] = [],
     promptMetadata?: Pick<Message, "originalPrompt">,
   ) => {
-    if (!notebook || streaming.current) return;
+    if (!notebook || abort.current) return;
     setChatError("");
     setRetrievalInfo("");
     const target = notebook.id;
     const noteId = existing?.id ?? crypto.randomUUID();
     const replaced = new Set(replaceMessageIds);
-    const user: Message = {
-      id: crypto.randomUUID(),
-      role: "user",
-      content: question,
-      ...promptMetadata,
-    };
-    const answer: Message = {
-      id: crypto.randomUUID(),
-      role: "assistant",
-      content: "",
-      citations: [],
-      incomplete: true,
-    };
+    const { user, answer } = answerTurn(question, promptMetadata);
     const baseMessages = existing?.messages ?? [];
     const nextNote: PassageNote = {
       id: noteId,
@@ -1286,92 +1351,41 @@ export default function App() {
     setDraft("");
     setPanelOpen(true);
     setTab("chat");
-    setBusy(true);
-    streaming.current = true;
-    setStreamingMessageId(answer.id);
-    abort.current = new AbortController();
-    const refresh = () =>
-      setNotebooks((list) =>
-        list.map((current) => {
-          if (current.id !== target) return current;
-          const next = {
-            ...current,
-            messages: updateStreamedAnswer(current.messages, answer),
-            passageNotes: (current.passageNotes ?? []).map((note) =>
-              note.id === noteId
-                ? {
-                    ...note,
-                    messages: updateStreamedAnswer(note.messages, answer),
-                  }
-                : note,
-            ),
-          };
-          void storage.notebook(next).catch(reportStorageError);
-          return next;
-        }),
-      );
-    try {
-      const selectedSource = sources.find(
-        (item) => item.id === selected.sourceId,
-      );
-      await streamChat(
-        {
-          question,
-          answerMode: nextNote.answerMode,
-          systemPrompt: conversationPrompts[nextNote.answerMode],
-          selection: {
-            sourceId: selected.sourceId,
-            page: selected.page,
-            quote: selected.quote.slice(0, 16000),
+    await runAnswer(
+      { kind: "passage", notebookId: target, noteId },
+      answer,
+      async (signal, refresh) => {
+        const selectedSource = sources.find(
+          (item) => item.id === selected.sourceId,
+        );
+        await readAnswer(
+          {
+            question,
+            answerMode: nextNote.answerMode,
+            systemPrompt: conversationPrompts[nextNote.answerMode],
+            selection: {
+              sourceId: selected.sourceId,
+              page: selected.page,
+              quote: selected.quote.slice(0, 16000),
+            },
+            history: chatHistory(baseMessages),
+            sources: selectedSource
+              ? [
+                  {
+                    id: selectedSource.id,
+                    name: selectedSource.name,
+                    pages: selectedSource.pages,
+                  },
+                ]
+              : [],
           },
-          history: baseMessages
-            .filter((message) => message.content && !message.incomplete)
-            .slice(-12)
-            .map(({ role, content }) => ({
-              role,
-              content: content.slice(0, 16000),
-            })),
-          sources: selectedSource
-            ? [
-                {
-                  id: selectedSource.id,
-                  name: selectedSource.name,
-                  pages: selectedSource.pages,
-                },
-              ]
-            : [],
-        },
-        abort.current.signal,
-        (text) => {
-          answer.content += text;
-          refresh();
-        },
-        (citations) => {
-          answer.citations = citations;
-          refresh();
-        },
-        (info) =>
-          setRetrievalInfo(info.warning || `Sources retrieved by ${info.mode}`),
-      );
-      answer.incomplete = false;
-    } catch (error) {
-      if (error instanceof Error && error.name === "AbortError") {
-        answer.cancelled = true;
-      } else {
-        const message =
-          error instanceof Error
-            ? error.message
-            : "Unable to answer this passage question.";
-        answer.error = message;
-        if (!message.toLowerCase().includes("selection could not be matched"))
-          setChatError(message);
-      }
-    } finally {
-      refresh();
-      setBusy(false);
-      streaming.current = false;
-      setStreamingMessageId("");
-    }
+          signal,
+          answer,
+          refresh,
+        );
+        answer.incomplete = false;
+      },
+    );
   };
   const deletePassageNote = (noteId: string) => {
     if (!notebook) return;
@@ -1432,7 +1446,7 @@ export default function App() {
     );
   };
   const regeneratePassage = (noteId: string, answerId: string) => {
-    if (!notebook || streaming.current) return;
+    if (!notebook || abort.current) return;
     const note = notebook.passageNotes?.find((item) => item.id === noteId);
     if (!note) return;
     const answerIndex = note.messages.findIndex(
@@ -1521,7 +1535,7 @@ export default function App() {
     onlySources?: Source[],
     selected = context,
   ) => {
-    if (!notebook || !question.trim() || streaming.current) return;
+    if (!notebook || !question.trim() || abort.current) return;
     question = question.trim();
     if (
       !enabledSources.length &&
@@ -1556,32 +1570,9 @@ export default function App() {
         ? notebookSources.filter((s) => s.id === selected.sourceId)
         : enabledSources);
     const imageQuestion = onlySources ? undefined : visual;
-    const user: Message = {
-      id: crypto.randomUUID(),
-      role: "user",
-      content: question,
-    };
-    const answer: Message = {
-      id: crypto.randomUUID(),
-      role: "assistant",
-      incomplete: true,
-      content: "",
-      citations: [],
+    const { user, answer } = answerTurn(question, undefined, {
       showPages: wantsPages(question),
-    };
-    let discardAnswer = false;
-    const refresh = (persist = false) =>
-      setNotebooks((list) =>
-        list.map((n) => {
-          if (n.id !== target) return n;
-          const updated = {
-            ...n,
-            messages: updateStreamedAnswer(n.messages, answer, discardAnswer),
-          };
-          if (persist) void storage.notebook(updated).catch(reportStorageError);
-          return updated;
-        }),
-      );
+    });
     setDraft("");
     setSuggestionsOpen(false);
     setTab("chat");
@@ -1590,10 +1581,6 @@ export default function App() {
     setVisual(undefined);
     setRetrievalInfo("");
     setChatError("");
-    setBusy(true);
-    streaming.current = true;
-    setStreamingMessageId(answer.id);
-    abort.current = new AbortController();
     setNotebooks((list) =>
       list.map((n) =>
         n.id === target
@@ -1601,165 +1588,202 @@ export default function App() {
           : n,
       ),
     );
-    try {
-      const requestedPage = !imageQuestion
-        ? explicitPage(question, selectedSources)
-        : undefined;
-      if (requestedPage && pageOnlyRequest(question)) {
-        answer.citations = [requestedPage];
-        answer.showPages = true;
-        answer.content = `${requestedPage.sourceName} · ${selectedSources.find((s) => s.id === requestedPage.sourceId)?.kind === "pptx" ? "Slide" : "Page"} ${requestedPage.page} [1]`;
-        refresh();
-      } else if (imageQuestion) {
-        const result = await apiJSON<{ content: string; model?: string }>(
-          "/api/vision",
-          {
-            image: imageQuestion.image,
-            question,
-            answerMode,
-            systemPrompt: conversationPrompts[answerMode],
-          },
-          abort.current.signal,
-        );
-        const imageSource = notebookSources.find(
-          (s) => s.id === imageQuestion.sourceId,
-        );
-        answer.content = result.content + "\n\n[1]";
-        if (result.model)
-          setRetrievalInfo(`Image read with ${modelName(result.model)}`);
-        answer.citations = [
-          {
-            id: 1,
-            sourceId: imageQuestion.sourceId,
-            sourceName: imageSource?.name ?? "Page image",
-            page: imageQuestion.page,
-            text: imageSource?.pages[imageQuestion.page - 1] || "",
-          },
-        ];
-        refresh();
-      } else {
-        if (requestedPage) answer.showPages = true;
-        await streamChat(
-          {
-            question,
-            answerMode,
-            systemPrompt: conversationPrompts[answerMode],
-            selection:
-              selected && !requestedPage
-                ? {
-                    sourceId: selected.sourceId,
-                    page: selected.page,
-                    quote: selected.quote.slice(0, 16000),
-                  }
-                : undefined,
-            history: generalConversationMessages
-              .filter((m) => m.content && !m.incomplete)
-              .slice(-12)
-              .map(({ role, content }) => ({
-                role,
-                content: content.slice(0, 16000),
-              })),
-            sources: selectedSources
-              .filter((s) => !requestedPage || s.id === requestedPage.sourceId)
-              .map(({ id, name, pages }) => ({
-                id,
-                name,
-                // Empty other slots to preserve the original one-based page
-                // number while limiting numbered-page Q&A to its requested text.
-                pages: requestedPage
-                  ? pages.map((text, index) =>
-                      index === requestedPage.page - 1 ? text : "",
-                    )
-                  : pages,
-              })),
-          },
-          abort.current.signal,
-          (text) => {
-            answer.content += text;
-            refresh();
-          },
-          (citations) => {
-            answer.citations = citations;
-            refresh();
-          },
-          (info) =>
-            setRetrievalInfo(
-              info.warning || `Sources retrieved by ${info.mode}`,
-            ),
-        );
-      }
-      answer.incomplete = false;
-      // A source-grounded topic question becomes an independent note only
-      // after the model has actually cited a source/page that exists. Keep the
-      // same turn in the whole-notebook conversation as well.
-      if (topicNoteNext && !selected && !onlySources && !imageQuestion) {
-        const anchor = answer.citations?.find((citation) => {
-          const candidate = selectedSources.find(
-            (item) => item.id === citation.sourceId,
+    await runAnswer(
+      { kind: "notebook", notebookId: target },
+      answer,
+      async (signal, refresh) => {
+        const requestedPage = !imageQuestion
+          ? explicitPage(question, selectedSources)
+          : undefined;
+        if (requestedPage && pageOnlyRequest(question)) {
+          answer.citations = [requestedPage];
+          answer.showPages = true;
+          answer.content = `${requestedPage.sourceName} · ${selectedSources.find((s) => s.id === requestedPage.sourceId)?.kind === "pptx" ? "Slide" : "Page"} ${requestedPage.page} [1]`;
+          refresh();
+        } else if (imageQuestion) {
+          const result = await apiJSON<{ content: string; model?: string }>(
+            "/api/vision",
+            {
+              image: imageQuestion.image,
+              question,
+              answerMode,
+              systemPrompt: conversationPrompts[answerMode],
+            },
+            signal,
           );
-          return (
-            candidate &&
-            citation.page > 0 &&
-            citation.page <= candidate.pages.length &&
-            usesCitation(answer.content, citation, answer.citations ?? [])
+          const imageSource = notebookSources.find(
+            (s) => s.id === imageQuestion.sourceId,
           );
-        });
-        if (anchor) {
-          const noteId = crypto.randomUUID();
-          setNotebooks((list) =>
-            list.map((current) => {
-              if (current.id !== target) return current;
-              const topicNote: PassageNote = {
-                id: noteId,
-                sourceId: anchor.sourceId,
-                page: anchor.page,
-                quote: anchor.text,
-                rects: [],
-                question,
-                answerMode,
-                model: status.model,
-                messages: [{ ...user, content: question }, { ...answer }],
-                createdAt: Date.now(),
-                topic: true,
-                active: true,
-                collapsed: false,
-              };
-              return {
-                ...current,
-                passageNotes: [
-                  ...(current.passageNotes ?? []).map((note) => ({
-                    ...note,
-                    active: false,
-                    collapsed: true,
-                  })),
-                  topicNote,
-                ],
-              };
-            }),
+          answer.content = result.content + "\n\n[1]";
+          if (result.model)
+            setRetrievalInfo(`Image read with ${modelName(result.model)}`);
+          answer.citations = [
+            {
+              id: 1,
+              sourceId: imageQuestion.sourceId,
+              sourceName: imageSource?.name ?? "Page image",
+              page: imageQuestion.page,
+              text: imageSource?.pages[imageQuestion.page - 1] || "",
+            },
+          ];
+          refresh();
+        } else {
+          if (requestedPage) answer.showPages = true;
+          await readAnswer(
+            {
+              question,
+              answerMode,
+              systemPrompt: conversationPrompts[answerMode],
+              selection:
+                selected && !requestedPage
+                  ? {
+                      sourceId: selected.sourceId,
+                      page: selected.page,
+                      quote: selected.quote.slice(0, 16000),
+                    }
+                  : undefined,
+              history: chatHistory(generalConversationMessages),
+              sources: selectedSources
+                .filter(
+                  (s) => !requestedPage || s.id === requestedPage.sourceId,
+                )
+                .map(({ id, name, pages }) => ({
+                  id,
+                  name,
+                  // Empty other slots to preserve the original one-based page
+                  // number while limiting numbered-page Q&A to its requested text.
+                  pages: requestedPage
+                    ? pages.map((text, index) =>
+                        index === requestedPage.page - 1 ? text : "",
+                      )
+                    : pages,
+                })),
+            },
+            signal,
+            answer,
+            refresh,
           );
-          openSource(anchor.sourceId, anchor.page);
-          setMarginAnchor({
-            sourceId: anchor.sourceId,
-            page: anchor.page,
-            text: anchor.text,
-          });
-          setTopicNoteNext(false);
         }
-      }
-    } catch (error) {
-      if (!(error instanceof Error && error.name === "AbortError"))
-        setChatError(
-          error instanceof Error
-            ? error.message
-            : "Unable to send this question.",
-        );
-      discardAnswer = !answer.content;
-    } finally {
-      refresh(true);
-      setBusy(false);
-      streaming.current = false;
-      setStreamingMessageId("");
-    }
+        answer.incomplete = false;
+        // A source-grounded topic question becomes an independent note only
+        // after the model has actually cited a source/page that exists. Keep the
+        // same turn in the whole-notebook conversation as well.
+        if (topicNoteNext && !selected && !onlySources && !imageQuestion) {
+          const [anchor] = availableCitations(
+            citedExcerpts(answer.content, answer.citations ?? []),
+            selectedSources,
+          );
+          if (anchor) {
+            const noteId = crypto.randomUUID();
+            setNotebooks((list) =>
+              list.map((current) => {
+                if (current.id !== target) return current;
+                const topicNote: PassageNote = {
+                  id: noteId,
+                  sourceId: anchor.sourceId,
+                  page: anchor.page,
+                  quote: anchor.text,
+                  rects: [],
+                  question,
+                  answerMode,
+                  model: status.model,
+                  messages: [{ ...user, content: question }, { ...answer }],
+                  createdAt: Date.now(),
+                  topic: true,
+                  active: true,
+                  collapsed: false,
+                };
+                return {
+                  ...current,
+                  passageNotes: [
+                    ...(current.passageNotes ?? []).map((note) => ({
+                      ...note,
+                      active: false,
+                      collapsed: true,
+                    })),
+                    topicNote,
+                  ],
+                };
+              }),
+            );
+            openSource(anchor.sourceId, anchor.page);
+            setMarginAnchor({
+              sourceId: anchor.sourceId,
+              page: anchor.page,
+              text: anchor.text,
+            });
+            setTopicNoteNext(false);
+          }
+        }
+      },
+    );
+  };
+  const renderReader = (kind: "primary" | "comparison") => {
+    const pane =
+      kind === "primary"
+        ? {
+            source,
+            page,
+            navigationKey,
+            setPage,
+            evidence,
+            onUndo: undoAnnotation,
+            onRedo: redoAnnotation,
+            canUndo: undoStack.current.length > 0,
+            canRedo: redoStack.current.length > 0,
+          }
+        : {
+            source: notebookSources.find((item) => item.id === compareId),
+            page: comparePage,
+            navigationKey: 0,
+            setPage: setComparePage,
+            keyboardEnabled: false,
+          };
+    const target = pane.source;
+    return (
+      <Reader
+        {...pane}
+        annotations={annotations}
+        onAnnotate={addAnnotation}
+        onAsk={(quote, page, question, anchorY, rects) => {
+          if (!target) return;
+          const selection = {
+            quote,
+            page,
+            sourceId: target.id,
+            anchorY,
+            rects,
+          };
+          if (question) {
+            void send(question, undefined, selection);
+            return;
+          }
+          setContext(selection);
+          setTab("chat");
+          if (kind === "comparison") composer.current?.focus();
+          else {
+            setDraft("");
+            setTimeout(() => composer.current?.focus(), 0);
+          }
+        }}
+        answerMode={answerMode}
+        onAnswerMode={setAnswerMode}
+        askingBusy={busy}
+        passageAnchor={marginAnchor}
+        passageNotes={notebook?.passageNotes}
+        onOpenPassageNote={openPassageNote}
+        onPassagePosition={trackPassage}
+        onSelectAnnotation={selectAnnotation}
+        onUpload={() => input.current?.click()}
+        onUpdateSource={updateSource}
+        onOCR={(number, image) => {
+          if (target) void recognizePage(target, number, image);
+        }}
+        onVisual={(number, image) => {
+          if (target) askImage(target, number, image);
+        }}
+      />
+    );
   };
   if (!ready) return <NotebookLoading />;
   return (
@@ -2148,85 +2172,8 @@ export default function App() {
               </div>
             )}
             <div className="readers-grid">
-              <Reader
-                source={source}
-                annotations={annotations}
-                page={page}
-                navigationKey={navigationKey}
-                setPage={setPage}
-                onAnnotate={addAnnotation}
-                onAsk={askSelection}
-                answerMode={answerMode}
-                onAnswerMode={setAnswerMode}
-                askingBusy={busy}
-                passageAnchor={marginAnchor}
-                passageNotes={notebook?.passageNotes}
-                onOpenPassageNote={openPassageNote}
-                onPassagePosition={trackPassage}
-                onSelectAnnotation={selectAnnotation}
-                onUpload={() => input.current?.click()}
-                onUpdateSource={updateSource}
-                onUndo={undoAnnotation}
-                onRedo={redoAnnotation}
-                canUndo={undoStack.current.length > 0}
-                canRedo={redoStack.current.length > 0}
-                evidence={evidence}
-                onOCR={(number, image) => {
-                  if (source) void recognizePage(source, number, image);
-                }}
-                onVisual={(number, image) => {
-                  if (source) askImage(source, number, image);
-                }}
-              />
-              {compareId && (
-                <Reader
-                  source={notebookSources.find((s) => s.id === compareId)}
-                  annotations={annotations}
-                  page={comparePage}
-                  navigationKey={0}
-                  setPage={setComparePage}
-                  onAnnotate={addAnnotation}
-                  onAsk={(quote, number, question, anchorY, rects) => {
-                    const selected = {
-                      quote,
-                      page: number,
-                      sourceId: compareId,
-                      anchorY,
-                      rects,
-                    };
-                    if (question) {
-                      void send(question, undefined, selected);
-                      return;
-                    }
-                    setContext(selected);
-                    setTab("chat");
-                    composer.current?.focus();
-                  }}
-                  answerMode={answerMode}
-                  onAnswerMode={setAnswerMode}
-                  askingBusy={busy}
-                  passageAnchor={marginAnchor}
-                  passageNotes={notebook?.passageNotes}
-                  onOpenPassageNote={openPassageNote}
-                  onPassagePosition={trackPassage}
-                  onSelectAnnotation={selectAnnotation}
-                  onUpload={() => input.current?.click()}
-                  onUpdateSource={updateSource}
-                  keyboardEnabled={false}
-                  onOCR={(number, image) => {
-                    const second = notebookSources.find(
-                      (s) => s.id === compareId,
-                    );
-                    if (second) void recognizePage(second, number, image);
-                  }}
-                  onVisual={(number, image) => {
-                    const second = notebookSources.find(
-                      (s) => s.id === compareId,
-                    );
-                    if (second) askImage(second, number, image);
-                  }}
-                />
-              )}
+              {renderReader("primary")}
+              {compareId && renderReader("comparison")}
             </div>
           </div>
           <AssistantPanel
@@ -2405,6 +2352,14 @@ export default function App() {
                           notebookSources,
                           activeId,
                         );
+                        const cited = citedExcerpts(
+                          m.content,
+                          m.citations ?? [],
+                        );
+                        const citedIds = new Set(cited.map(({ id }) => id));
+                        const displayedCitations = currentCitations.filter(
+                          ({ id }) => citedIds.has(id),
+                        );
                         const passageNote = notebook?.passageNotes?.find(
                           (note) =>
                             note.messages.some(
@@ -2527,14 +2482,9 @@ export default function App() {
                               </div>
                             )}
                             {m.role === "assistant" &&
-                              m.citations?.some(
+                              cited.some(
                                 (c) =>
-                                  usesCitation(
-                                    m.content,
-                                    c,
-                                    m.citations ?? [],
-                                  ) &&
-                                  !currentCitations.some(
+                                  !displayedCitations.some(
                                     (valid) => valid.id === c.id,
                                   ),
                               ) && (
@@ -2550,34 +2500,26 @@ export default function App() {
                               m.content &&
                               !!m.citations?.length && (
                                 <div className="citation-list">
-                                  {currentCitations
-                                    .filter((c) =>
-                                      usesCitation(
-                                        m.content,
-                                        c,
-                                        m.citations ?? [],
-                                      ),
-                                    )
-                                    .map((c) => (
-                                      <button
-                                        key={c.id}
-                                        title={c.text}
-                                        onClick={() => showCitation(c)}
-                                      >
-                                        <span>{c.id}</span>
-                                        {c.sourceName
-                                          .replace(/\.(pdf|pptx)$/i, "")
-                                          .slice(0, 23)}
-                                        <small>
-                                          {notebookSources.find(
-                                            (s) => s.id === c.sourceId,
-                                          )?.kind === "pptx"
-                                            ? "Slide"
-                                            : "Page"}{" "}
-                                          {c.page}
-                                        </small>
-                                      </button>
-                                    ))}
+                                  {displayedCitations.map((c) => (
+                                    <button
+                                      key={c.id}
+                                      title={c.text}
+                                      onClick={() => showCitation(c)}
+                                    >
+                                      <span>{c.id}</span>
+                                      {c.sourceName
+                                        .replace(/\.(pdf|pptx)$/i, "")
+                                        .slice(0, 23)}
+                                      <small>
+                                        {notebookSources.find(
+                                          (s) => s.id === c.sourceId,
+                                        )?.kind === "pptx"
+                                          ? "Slide"
+                                          : "Page"}{" "}
+                                        {c.page}
+                                      </small>
+                                    </button>
+                                  ))}
                                 </div>
                               )}
                             {m.role === "assistant" && m.content && (

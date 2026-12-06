@@ -13,7 +13,7 @@ import {
 } from "node:fs";
 import path from "node:path";
 import { randomUUID } from "node:crypto";
-import { Pool } from "pg";
+import { Pool, type QueryResultRow } from "pg";
 import { visibleAnswer } from "../src/lib/visible-answer.ts";
 import { dashboardTraces } from "./trace-dashboard.ts";
 import type { AgentDashboardData } from "../src/agent-dashboard-types.ts";
@@ -39,10 +39,54 @@ type TraceStarted = {
   startedAt?: number;
   metadata?: Record<string, unknown>;
 };
-type EventInput = Omit<TraceEvent, "eventId" | "sequence"> & {
-  eventId?: string;
-  sequence?: number;
+type PgNumber = string | number;
+type FinishedRow = {
+  finished_at: PgNumber | null;
+  duration_ms: PgNumber | null;
+  error: string | null;
 };
+type TraceRow = FinishedRow & {
+  trace_id: string;
+  notebook_id: string;
+  runner: Runner;
+  name: string;
+  status: TraceStatus;
+  created_at: PgNumber;
+  started_at: PgNumber | null;
+  metadata: TraceSummary["metadata"];
+};
+type SpanRow = FinishedRow & {
+  span_id: string;
+  parent_span_id: string | null;
+  name: string;
+  kind: string;
+  status: TraceSpan["status"];
+  started_at: PgNumber;
+  attempt: PgNumber | null;
+  attributes: TraceSpan["attributes"];
+};
+type EventRow = {
+  event_id: string;
+  trace_id: string;
+  sequence: PgNumber;
+  notebook_id: string;
+  span_id: string | null;
+  at: PgNumber;
+  event_type: string;
+  attempt: PgNumber | null;
+  payload: TraceEvent["payload"];
+};
+type AnalyticsQuery =
+  | { kind: "dashboard"; since: number; until: number }
+  | { kind: "metrics"; since: number };
+const analyticsTypes = [
+  "model.request",
+  "model.response",
+  "tool.call",
+  "citation.validation",
+];
+const optionalNumber = (value: PgNumber | null) =>
+  value == null ? undefined : Number(value);
 
 const privateField =
   /^(?:reasoning(?:_[a-z0-9]+)*|analysis(?:_[a-z0-9]+)*|chain_of_thought|thoughts|scratchpad)$/i;
@@ -94,7 +138,7 @@ const rootFromPayload = (event: TraceEvent): TraceSummary | undefined => {
   if (!root) return;
   return {
     ...root,
-    metadata: (root.metadata || {}) as Record<string, unknown>,
+    metadata: root.metadata ?? {},
     persistence: "degraded",
   };
 };
@@ -171,9 +215,6 @@ export class TraceHandle {
       { status, error, durationMs: Math.max(0, at - this.startedAt) },
       { at },
     );
-  }
-  currentSequence() {
-    return this.sequence;
   }
   status(status: TraceStatus, payload: Record<string, unknown> = {}) {
     return this.event("trace.status", { status, ...payload });
@@ -277,7 +318,7 @@ export class TraceStore {
     let startedAt = Date.now();
     if (this.pool)
       try {
-        const result = await this.pool.query(
+        const result = await this.pool.query<{ started_at: PgNumber | null }>(
           "SELECT started_at FROM agent_traces WHERE trace_id=$1 AND notebook_id=$2",
           [traceId, notebookId],
         );
@@ -322,7 +363,7 @@ export class TraceStore {
     await trace.finish("interrupted", error, finishedAt);
   }
 
-  async append(input: EventInput, required = false) {
+  async append(input: TraceEvent, required = false) {
     const safe = redacted(input, this.secrets()) as TraceEvent;
     console.info(
       JSON.stringify({
@@ -341,25 +382,18 @@ export class TraceStore {
           await this.replayLocked();
           await this.writeEvent(safe);
           this.persistence = "persisted";
-          this.sequences.set(
-            safe.traceId,
-            Math.max(this.sequences.get(safe.traceId) ?? 0, safe.sequence),
-          );
+          this.recordSequence(safe);
           return;
         } catch {
           // Store the same event ID locally; a commit with a lost acknowledgement
           // is safe because replay uses the unique event ID.
         }
       }
+      this.persistence = "degraded";
       try {
         this.writeSpool(safe);
-        this.persistence = "degraded";
-        this.sequences.set(
-          safe.traceId,
-          Math.max(this.sequences.get(safe.traceId) ?? 0, safe.sequence),
-        );
+        this.recordSequence(safe);
       } catch {
-        this.persistence = "degraded";
         console.warn(
           JSON.stringify({
             event: "agent.trace.spool_write_failed",
@@ -378,13 +412,20 @@ export class TraceStore {
     return this.persistence;
   }
 
+  private recordSequence({ traceId, sequence }: TraceEvent) {
+    this.sequences.set(
+      traceId,
+      Math.max(this.sequences.get(traceId) ?? 0, sequence),
+    );
+  }
+
   private async sequenceFor(traceId: string) {
     const known = this.sequences.get(traceId);
     if (known !== undefined) return known;
     let sequence = 0;
     if (this.pool) {
       try {
-        const result = await this.pool.query(
+        const result = await this.pool.query<{ last_sequence: PgNumber }>(
           "SELECT last_sequence FROM agent_traces WHERE trace_id=$1",
           [traceId],
         );
@@ -472,11 +513,7 @@ export class TraceStore {
     const temporary = `${this.spoolFile}.replayed`;
     writeFileSync(temporary, "", { mode: 0o600 });
     renameSync(temporary, this.spoolFile);
-    for (const event of events)
-      this.sequences.set(
-        event.traceId,
-        Math.max(this.sequences.get(event.traceId) ?? 0, event.sequence),
-      );
+    for (const event of events) this.recordSequence(event);
   }
 
   private async writeEvent(event: TraceEvent) {
@@ -596,34 +633,41 @@ export class TraceStore {
     return this.selectTraces(notebookId, limit, filter);
   }
 
+  private async readRows<Row extends QueryResultRow>(
+    sql: string,
+    params: unknown[],
+  ): Promise<Row[]> {
+    try {
+      return (await this.pool?.query<Row>(sql, params))?.rows ?? [];
+    } catch {
+      this.persistence = "degraded";
+      return [];
+    }
+  }
+
   private async selectTraces(
     notebookId: string,
     limit: number,
     filter: { since?: number; until?: number; traceId?: string },
   ): Promise<TraceSummary[]> {
-    let rows: TraceSummary[] = [];
-    if (this.pool)
-      try {
-        const result = await this.pool.query(
-          `SELECT trace_id,notebook_id,runner,name,status,created_at,started_at,finished_at,duration_ms,error,metadata
+    const rows = await this.readRows<TraceRow>(
+      `SELECT trace_id,notebook_id,runner,name,status,created_at,started_at,finished_at,duration_ms,error,metadata
            FROM agent_traces WHERE notebook_id=$1
              AND ($3::bigint IS NULL OR created_at >= $3)
              AND ($4::bigint IS NULL OR created_at <= $4)
              AND ($5::uuid IS NULL OR trace_id=$5)
            ORDER BY created_at DESC,trace_id LIMIT $2`,
-          [
-            notebookId,
-            Number.isFinite(limit) ? limit : null,
-            filter.since ?? null,
-            filter.until ?? null,
-            filter.traceId ?? null,
-          ],
-        );
-        rows = result.rows.map((row) => this.summaryFromRow(row));
-      } catch {
-        this.persistence = "degraded";
-      }
-    const merged = new Map(rows.map((row) => [row.traceId, row]));
+      [
+        notebookId,
+        Number.isFinite(limit) ? limit : null,
+        filter.since ?? null,
+        filter.until ?? null,
+        filter.traceId ?? null,
+      ],
+    );
+    const merged = new Map(
+      rows.map((row) => [row.trace_id, this.summaryFromRow(row)]),
+    );
     for (const event of this.readSpool(notebookId, filter.traceId)) {
       if (event.notebookId !== notebookId) continue;
       if (event.type === "trace.started") {
@@ -673,21 +717,16 @@ export class TraceStore {
     traceId: string,
   ): Promise<TraceDetail | undefined> {
     await this.flushSpool();
-    const summary = (await this.list(notebookId, 1, { traceId }))[0];
+    const summary = (await this.selectTraces(notebookId, 1, { traceId }))[0];
     if (!summary) return;
-    let spans: TraceSpan[] = [];
-    if (this.pool)
-      try {
-        const result = await this.pool.query(
-          `SELECT span_id,parent_span_id,name,kind,status,started_at,finished_at,duration_ms,attempt,error,attributes
+    const spans = await this.readRows<SpanRow>(
+      `SELECT span_id,parent_span_id,name,kind,status,started_at,finished_at,duration_ms,attempt,error,attributes
            FROM agent_trace_spans WHERE trace_id=$1 ORDER BY started_at,span_id`,
-          [traceId],
-        );
-        spans = result.rows.map((row) => this.spanFromRow(row));
-      } catch {
-        this.persistence = "degraded";
-      }
-    const byId = new Map(spans.map((span) => [span.spanId, span]));
+      [traceId],
+    );
+    const byId = new Map(
+      spans.map((span) => [span.span_id, this.spanFromRow(span)]),
+    );
     for (const event of this.readSpool(undefined, traceId).filter(
       (e) => e.notebookId === notebookId && e.traceId === traceId,
     )) {
@@ -727,20 +766,15 @@ export class TraceStore {
     limit = 200,
   ): Promise<TraceEventPage> {
     await this.flushSpool();
-    let events: TraceEvent[] = [];
-    if (this.pool)
-      try {
-        const result = await this.pool.query(
-          `SELECT event_id,trace_id,sequence,notebook_id,span_id,at,event_type,attempt,payload
+    const events = await this.readRows<EventRow>(
+      `SELECT event_id,trace_id,sequence,notebook_id,span_id,at,event_type,attempt,payload
            FROM agent_trace_events WHERE notebook_id=$1 AND trace_id=$2 AND sequence>$3
            ORDER BY sequence LIMIT $4`,
-          [notebookId, traceId, after, limit + 1],
-        );
-        events = result.rows.map((row) => this.eventFromRow(row));
-      } catch {
-        this.persistence = "degraded";
-      }
-    const byId = new Map(events.map((event) => [event.eventId, event]));
+      [notebookId, traceId, after, limit + 1],
+    );
+    const byId = new Map(
+      events.map((event) => [event.event_id, this.eventFromRow(event)]),
+    );
     for (const event of this.readSpool(undefined, traceId))
       if (
         event.notebookId === notebookId &&
@@ -759,63 +793,76 @@ export class TraceStore {
     };
   }
 
+  private async analytics(notebookId: string, range: AnalyticsQuery) {
+    const dashboard = range.kind === "dashboard";
+    const traceLimit = dashboard ? 5000 : 10000;
+    const found = await this.list(notebookId, traceLimit + 1, {
+      since: range.since,
+      until: dashboard ? range.until : undefined,
+    });
+    const traces = found.slice(0, traceLimit);
+    const ids = new Set(traces.map((t) => t.traceId));
+    const events = new Map<string, TraceEvent>();
+    if (this.pool && ids.size) {
+      try {
+        const { rows } = await this.pool.query<EventRow>(
+          `SELECT event_id,trace_id,sequence,notebook_id,span_id,at,event_type,attempt,
+            jsonb_build_object('model',COALESCE(NULLIF(payload->'model','null'::jsonb),payload->'configuredModel'),'url',payload->'url',
+              'httpStatus',COALESCE(NULLIF(payload->'httpStatus','null'::jsonb),payload->'status'),'promptTokens',payload->'promptTokens',
+              'completionTokens',payload->'completionTokens','valid',payload->'valid') AS payload
+           FROM agent_trace_events WHERE notebook_id=$1 AND trace_id=ANY($2::uuid[])
+             AND event_type=ANY($3::text[]) ORDER BY at,event_id LIMIT 100001`,
+          [notebookId, [...ids], analyticsTypes],
+        );
+        for (const row of rows)
+          events.set(row.event_id, this.eventFromRow(row));
+      } catch (error) {
+        if (!dashboard) throw error;
+        this.persistence = "degraded";
+      }
+    }
+    for (const event of this.readSpool(notebookId)) {
+      if (
+        event.notebookId === notebookId &&
+        ids.has(event.traceId) &&
+        analyticsTypes.includes(event.type)
+      )
+        events.set(event.eventId, event);
+    }
+    return {
+      traces,
+      events: [...events.values()]
+        .sort(
+          (a, b) =>
+            a.at - b.at ||
+            (!dashboard ? a.eventId.localeCompare(b.eventId) : 0),
+        )
+        .slice(0, 100000),
+      truncated:
+        found.length > traceLimit ||
+        events.size > 100000 ||
+        (!!this.pool && this.persistence === "degraded"),
+    };
+  }
+
   async dashboard(
     notebookId: string,
     since: number,
     until: number,
   ): Promise<AgentDashboardData> {
-    const found = await this.list(notebookId, 5001, { since, until });
-    const traces = found.slice(0, 5000);
-    const ids = new Set(traces.map((t) => t.traceId));
-    const types = [
-      "model.request",
-      "model.response",
-      "tool.call",
-      "citation.validation",
-    ];
-    let rows: TraceEvent[] = [];
-    let queryFailed = false;
-    if (this.pool && ids.size) {
-      try {
-        const result = await this.pool.query(
-          `SELECT event_id,trace_id,sequence,notebook_id,span_id,at,event_type,attempt,
-            jsonb_build_object('model',payload->'model','url',payload->'url',
-              'httpStatus',payload->'httpStatus','promptTokens',payload->'promptTokens',
-              'completionTokens',payload->'completionTokens','valid',payload->'valid') AS payload
-           FROM agent_trace_events WHERE notebook_id=$1 AND trace_id=ANY($2::uuid[])
-             AND event_type=ANY($3::text[]) ORDER BY at,event_id LIMIT 100001`,
-          [notebookId, [...ids], types],
-        );
-        rows = result.rows.map((row) => this.eventFromRow(row));
-      } catch {
-        this.persistence = "degraded";
-        queryFailed = true;
-      }
-    }
-    const events = new Map(rows.map((event) => [event.eventId, event]));
-    for (const event of this.readSpool(notebookId)) {
-      if (
-        event.notebookId === notebookId &&
-        ids.has(event.traceId) &&
-        types.includes(event.type)
-      )
-        events.set(event.eventId, event);
-    }
+    const { traces, events, truncated } = await this.analytics(notebookId, {
+      kind: "dashboard",
+      since,
+      until,
+    });
     return {
       notebookId,
       since,
       until,
       generatedAt: Date.now(),
       persistence: this.persistence,
-      truncated:
-        queryFailed ||
-        found.length > 5000 ||
-        events.size > 100000 ||
-        (!!this.pool && this.persistence === "degraded"),
-      traces: dashboardTraces(
-        traces,
-        [...events.values()].sort((a, b) => a.at - b.at).slice(0, 100000),
-      ),
+      truncated,
+      traces: dashboardTraces(traces, events),
     };
   }
 
@@ -823,40 +870,11 @@ export class TraceStore {
     notebookId: string,
     since = Date.now() - 30 * 86400000,
   ): Promise<TraceMetrics> {
-    const found = await this.list(notebookId, 10001, { since });
-    const traces = found.slice(0, 10000);
-    const ids = new Set(traces.map((trace) => trace.traceId));
-    const types = [
-      "model.request",
-      "model.response",
-      "tool.call",
-      "citation.validation",
-    ];
-    let rows: TraceEvent[] = [];
-    if (this.pool && ids.size)
-      rows = (
-        await this.pool.query(
-          `SELECT event_id,trace_id,sequence,notebook_id,span_id,at,event_type,attempt,
-             jsonb_build_object('httpStatus',payload->'httpStatus',
-               'promptTokens',payload->'promptTokens','completionTokens',payload->'completionTokens',
-               'valid',payload->'valid') AS payload
-           FROM agent_trace_events WHERE notebook_id=$1 AND trace_id=ANY($2::uuid[])
-             AND event_type=ANY($3::text[])
-           ORDER BY at,event_id LIMIT 100001`,
-          [notebookId, [...ids], types],
-        )
-      ).rows.map((row) => this.eventFromRow(row));
-    const events = new Map(rows.map((event) => [event.eventId, event]));
-    for (const event of this.readSpool(notebookId))
-      if (
-        event.notebookId === notebookId &&
-        ids.has(event.traceId) &&
-        types.includes(event.type)
-      )
-        events.set(event.eventId, event);
-    const allEvents = [...events.values()]
-      .sort((a, b) => a.at - b.at || a.eventId.localeCompare(b.eventId))
-      .slice(0, 100000);
+    const {
+      traces,
+      events: allEvents,
+      truncated,
+    } = await this.analytics(notebookId, { kind: "metrics", since });
     const completed = traces.filter((t) => t.status === "completed").length;
     const failed = traces.filter((t) => t.status === "failed").length;
     const interrupted = traces.filter((t) => t.status === "interrupted").length;
@@ -868,12 +886,12 @@ export class TraceStore {
       latencies.length
         ? latencies[Math.max(0, Math.ceil(latencies.length * p) - 1)]
         : null;
-    const usage = allEvents.filter(
-      (e) =>
-        e.type === "model.response" &&
-        typeof e.payload.httpStatus === "number" &&
-        e.payload.httpStatus < 400,
-    );
+    const usage = allEvents.filter(({ type, payload }) => {
+      const status = payload.httpStatus ?? payload.status;
+      return (
+        type === "model.response" && typeof status === "number" && status < 400
+      );
+    });
     const reportedTotal = (key: "promptTokens" | "completionTokens") =>
       usage.length &&
       usage.every((event) => typeof event.payload[key] === "number")
@@ -900,10 +918,7 @@ export class TraceStore {
       citationChecksPassed: passed,
       citationChecksFailed: failedChecks,
       persistence: this.persistence,
-      truncated:
-        found.length > 10000 ||
-        events.size > 100000 ||
-        (!!this.pool && this.persistence === "degraded"),
+      truncated,
     };
   }
 
@@ -941,7 +956,13 @@ export class TraceStore {
             .split("\n")
             .filter((line) => {
               try {
-                return JSON.parse(line).notebookId !== notebookId;
+                const event: unknown = JSON.parse(line);
+                return (
+                  !event ||
+                  typeof event !== "object" ||
+                  !("notebookId" in event) ||
+                  event.notebookId !== notebookId
+                );
               } catch {
                 return true;
               }
@@ -976,7 +997,7 @@ export class TraceStore {
     });
   }
 
-  private summaryFromRow(row: any): TraceSummary {
+  private summaryFromRow(row: TraceRow): TraceSummary {
     return {
       traceId: String(row.trace_id),
       notebookId: String(row.notebook_id),
@@ -984,15 +1005,15 @@ export class TraceStore {
       name: String(row.name),
       status: row.status,
       createdAt: Number(row.created_at),
-      startedAt: row.started_at == null ? undefined : Number(row.started_at),
-      finishedAt: row.finished_at == null ? undefined : Number(row.finished_at),
-      durationMs: row.duration_ms == null ? undefined : Number(row.duration_ms),
+      startedAt: optionalNumber(row.started_at),
+      finishedAt: optionalNumber(row.finished_at),
+      durationMs: optionalNumber(row.duration_ms),
       error: row.error ?? undefined,
       metadata: row.metadata ?? {},
       persistence: this.persistence,
     };
   }
-  private spanFromRow(row: any): TraceSpan {
+  private spanFromRow(row: SpanRow): TraceSpan {
     return {
       spanId: String(row.span_id),
       parentSpanId: row.parent_span_id ?? undefined,
@@ -1000,14 +1021,14 @@ export class TraceStore {
       kind: String(row.kind),
       status: row.status,
       startedAt: Number(row.started_at),
-      finishedAt: row.finished_at == null ? undefined : Number(row.finished_at),
-      durationMs: row.duration_ms == null ? undefined : Number(row.duration_ms),
-      attempt: row.attempt == null ? undefined : Number(row.attempt),
+      finishedAt: optionalNumber(row.finished_at),
+      durationMs: optionalNumber(row.duration_ms),
+      attempt: optionalNumber(row.attempt),
       error: row.error ?? undefined,
       attributes: row.attributes ?? {},
     };
   }
-  private eventFromRow(row: any): TraceEvent {
+  private eventFromRow(row: EventRow): TraceEvent {
     return {
       eventId: String(row.event_id),
       traceId: String(row.trace_id),
@@ -1016,7 +1037,7 @@ export class TraceStore {
       spanId: row.span_id ?? undefined,
       at: Number(row.at),
       type: String(row.event_type),
-      attempt: row.attempt == null ? undefined : Number(row.attempt),
+      attempt: optionalNumber(row.attempt),
       payload: row.payload ?? {},
     };
   }

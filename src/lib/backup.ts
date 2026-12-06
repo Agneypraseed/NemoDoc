@@ -2,7 +2,13 @@ import { localQuizAttemptSchema } from "../study-progress-types";
 import JSZip from "jszip";
 import { readZipEntry } from "./zip-entry";
 import { z } from "zod";
-import type { Annotation, Notebook, Source, StudyArtifact } from "../types";
+import type {
+  Annotation,
+  Message,
+  Notebook,
+  Source,
+  StudyArtifact,
+} from "../types";
 
 export interface LibraryBackup {
   notebooks: Notebook[];
@@ -207,6 +213,9 @@ const manifest = z.object({
 function validateReferences(data: z.infer<typeof manifest>) {
   const notebooks = new Set(data.notebooks.map((item) => item.id));
   const sources = new Map(data.sources.map((item) => [item.id, item]));
+  const artifactOwners = new Map(
+    data.artifacts.map((item) => [item.id, item.notebookId]),
+  );
   if (
     notebooks.size !== data.notebooks.length ||
     sources.size !== data.sources.length
@@ -215,37 +224,32 @@ function validateReferences(data: z.infer<typeof manifest>) {
   for (const source of data.sources)
     if (!notebooks.has(source.notebookId))
       throw new Error("A source has no notebook in this backup.");
-  for (const a of data.annotations)
-    if (
-      !sources.has(a.sourceId) ||
-      a.page > sources.get(a.sourceId)!.pages.length
-    )
+  for (const a of data.annotations) {
+    const source = sources.get(a.sourceId);
+    if (!source || a.page > source.pages.length)
       throw new Error("An annotation refers to a missing page.");
+  }
   for (const notebook of data.notebooks)
     for (const attempt of notebook.quizAttempts ?? []) {
       if (
         attempt.notebookId !== notebook.id ||
-        data.artifacts.some(
-          (a) => a.id === attempt.artifactId && a.notebookId !== notebook.id,
-        ) ||
+        (artifactOwners.get(attempt.artifactId) ?? notebook.id) !==
+          notebook.id ||
         attempt.answers.some((a) =>
-          a.references.some((r) =>
-            data.sources.some(
-              (s) => s.id === r.sourceId && s.notebookId !== notebook.id,
-            ),
+          a.references.some(
+            (r) =>
+              (sources.get(r.sourceId)?.notebookId ?? notebook.id) !==
+              notebook.id,
           ),
         )
       )
         throw new Error("Quiz history refers to another notebook.");
     }
-  if (
-    new Set(data.artifacts.map((item) => item.id)).size !==
-    data.artifacts.length
-  )
+  if (artifactOwners.size !== data.artifacts.length)
     throw new Error("This backup contains duplicate study IDs.");
   for (const notebook of data.notebooks)
     for (const note of notebook.passageNotes ?? []) {
-      const source = data.sources.find((item) => item.id === note.sourceId);
+      const source = sources.get(note.sourceId);
       if (
         !source ||
         source.notebookId !== notebook.id ||
@@ -363,8 +367,6 @@ export async function readBackup(file: Blob): Promise<LibraryBackup> {
   let total = 0;
   const sources: Source[] = [];
   for (const source of data.sources) {
-    if (!notebookIds.has(source.notebookId))
-      throw new Error("A source has no notebook in this backup.");
     const fileEntry = zip.file(source.path);
     if (!fileEntry)
       throw new Error(`The original file for ${source.name} is missing.`);
@@ -387,6 +389,11 @@ export async function readBackup(file: Blob): Promise<LibraryBackup> {
       }),
     });
   }
+  const remapMessage = (notebookId: string, value: Message): Message => ({
+    ...value,
+    id: remapMessageId(notebookId, value.id),
+    citations: value.citations?.map(remapCitation),
+  });
   return {
     notebooks: data.notebooks.map((n) => ({
       ...n,
@@ -406,20 +413,12 @@ export async function readBackup(file: Blob): Promise<LibraryBackup> {
           ),
         })),
       })),
-      messages: n.messages.map((m) => ({
-        ...m,
-        id: remapMessageId(n.id, m.id),
-        citations: m.citations?.map(remapCitation),
-      })),
+      messages: n.messages.map((message) => remapMessage(n.id, message)),
       passageNotes: n.passageNotes?.map((note) => ({
         ...note,
         id: crypto.randomUUID(),
         sourceId: sourceIds.get(note.sourceId)!,
-        messages: note.messages.map((message) => ({
-          ...message,
-          id: remapMessageId(n.id, message.id),
-          citations: message.citations?.map(remapCitation),
-        })),
+        messages: note.messages.map((message) => remapMessage(n.id, message)),
       })),
     })),
     sources,

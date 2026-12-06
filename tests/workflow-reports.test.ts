@@ -26,7 +26,6 @@ async function setup() {
 
 test("study reports distinguish unshared quiz history from an empty recorded history", async () => {
   const { repo, service, worker } = await setup();
-  const state = await repo.read("fixture");
   const make = async (includeProgress: boolean) => {
     await service.queue({
       notebookId: "fixture",
