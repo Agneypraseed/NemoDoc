@@ -128,11 +128,56 @@ test("suggestions reject missing text, multiple sources, non-PDFs and unconfigur
   assert.equal(calls, 0);
 });
 
+test("suggestions use the complete leading JSON object and ignore trailing commentary and repeated output", async (t) => {
+  const first = 'What does the label "UV } { filter" mean?';
+  const result = JSON.stringify({
+    questions: [{ question: first, citationId: 1 }, ...items.slice(1)],
+  });
+  let content = "";
+  const { suggest } = await fixture(t, async () => completion(content));
+  for (const raw of [
+    result + ' Extra text. {"questions": [{',
+    "<think>ignore {this}</think>\n```json\n" + result + "\n```\nMore text",
+    result + JSON.stringify({ questions: items }),
+  ]) {
+    content = raw;
+    const response = await suggest();
+    assert.equal(response.status, 200);
+    assert.deepEqual(await response.json(), {
+      questions: [first, ...questions.slice(1)],
+    });
+  }
+});
+
+test("one 182-character suggestion leaves five complete questions in their original order", async (t) => {
+  const tooLong = { question: "W".repeat(181) + "?", citationId: 1 };
+  const { suggest } = await fixture(t, async () =>
+    completion(
+      JSON.stringify({
+        questions: items.map((item, index) => (index === 2 ? tooLong : item)),
+      }),
+    ),
+  );
+  const response = await suggest();
+  assert.equal(response.status, 200);
+  assert.deepEqual(await response.json(), {
+    questions: questions.filter((_, index) => index !== 2),
+  });
+});
+
 test("suggestions reject invalid questions, unknown excerpt IDs and malformed completions without exposing model text", async (t) => {
   let content = "";
   const { suggest } = await fixture(t, async () => completion(content));
   for (const output of [
     "private response",
+    JSON.stringify({ questions: items }).slice(0, -1),
+    "<think>" + JSON.stringify({ questions: items }) + "</think>",
+    JSON.stringify({
+      questions: [
+        ...items.slice(0, 4),
+        { question: "W".repeat(181) + "?", citationId: 1 },
+      ],
+    }),
     JSON.stringify({ questions: items.slice(0, 4) }),
     JSON.stringify({ questions: items.map(() => items[0]) }),
     JSON.stringify({

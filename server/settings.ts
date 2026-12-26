@@ -201,11 +201,12 @@ export async function providerJSON(
     },
   });
 }
+export const modelJSONText = (content: string) =>
+  content
+    .replace(/<think>[\s\S]*?<\/think>/g, "")
+    .replace(/^\s*```(?:json)?\s*/i, "")
+    .replace(/\s*```\s*$/, "")
+    .trim();
+
 export const parseJSON = (content: string): unknown =>
-  JSON.parse(
-    content
-      .replace(/<think>[\s\S]*?<\/think>/g, "")
-      .replace(/^\s*```(?:json)?\s*/i, "")
-      .replace(/\s*```\s*$/, "")
-      .trim(),
-  );
+  JSON.parse(modelJSONText(content));
