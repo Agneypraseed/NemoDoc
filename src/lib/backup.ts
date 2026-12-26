@@ -1,3 +1,4 @@
+import { pdfQuestionsSchema } from "./pdf-questions";
 import { localQuizAttemptSchema } from "../study-progress-types";
 import JSZip from "jszip";
 import { readZipEntry } from "./zip-entry";
@@ -103,6 +104,7 @@ const manifest = z.object({
         name: z.string(),
         kind: z.enum(["pdf", "pptx"]),
         pages: z.array(z.string()).max(500),
+        suggestedQuestions: pdfQuestionsSchema.optional(),
         size: z.number(),
         createdAt: z.number(),
         path: z.string().regex(/^sources\/\d+\.(pdf|pptx)$/),

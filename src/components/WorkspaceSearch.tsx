@@ -7,6 +7,7 @@ import {
   Layers,
   NotebookPen,
   Search,
+  Sparkles,
   type LucideIcon,
 } from "lucide-react";
 import type { SearchNote } from "../lib/search-notes";
@@ -17,6 +18,10 @@ interface SearchProps {
   sources: Source[];
   notes: SearchNote[];
   questions: string[];
+  pdfQuestions?: string[];
+  preparing: boolean;
+  failed: boolean;
+  onGenerate?: () => void;
   onAsk: (question: string) => void;
   onSearch: (query: string) => void;
   onNote: (note: SearchNote) => void;
@@ -30,37 +35,56 @@ interface Suggestion {
   select: () => void;
 }
 
-function studyPrompts(sources: Source[]) {
-  const [first] = sources;
-  const name = first.name.replace(/\.(pdf|pptx)$/i, "");
-  const headings = first.pages
-    .slice(1, 8)
-    .map((page) => page.slice(0, 80).split("\n", 1)[0].trim())
-    .filter(
-      (title) => title.length > 8 && title.length < 65 && !/[.!?]$/.test(title),
-    );
-  return [
-    sources.length > 1
-      ? "Where do my sources agree or disagree?"
-      : `What are the main ideas in “${name}”?`,
-    ...[...new Set(headings)]
-      .slice(0, 2)
-      .map((title, index) =>
-        index
-          ? `Can you give me an example from “${title}”?`
-          : `What does “${title}” mean in context?`,
-      ),
-    "Which concepts should I understand first?",
-    "Explain the key terms with examples.",
-    "Quiz me on the most important points.",
-    "What evidence supports the main argument?",
-  ];
+function questionOptions(query: string, props: SearchProps): Suggestion[] {
+  const { questions, pdfQuestions, preparing, failed, onGenerate, onAsk } =
+    props;
+  const recent = new Set(questions.slice(-10).reverse());
+  const matches = (label: string) =>
+    label.toLowerCase().includes(query.toLowerCase());
+  const prompts =
+    pdfQuestions ??
+    (preparing || onGenerate
+      ? []
+      : [
+          "What are the main ideas in my sources?",
+          "Which concepts should I understand first?",
+          "Explain the key terms with examples.",
+          "Quiz me on the most important points.",
+          "What evidence supports the main argument?",
+        ]);
+  const history = [...recent].filter(matches).slice(0, 2);
+  const labels = query
+    ? [...history, ...prompts]
+    : pdfQuestions || preparing
+      ? prompts
+      : [...history, ...prompts];
+  const options: Suggestion[] = [];
+  if (!query && onGenerate) {
+    options.push({
+      icon: Sparkles,
+      label: failed
+        ? "Retry generating PDF questions"
+        : "Generate questions from this PDF",
+      select: onGenerate,
+    });
+  }
+  for (const label of new Set(labels)) {
+    if (matches(label))
+      options.push({
+        icon: pdfQuestions?.includes(label)
+          ? Sparkles
+          : recent.has(label)
+            ? History
+            : Layers,
+        label,
+        select: () => onAsk(label),
+      });
+  }
+  return options;
 }
 
-function suggestions(
-  query: string,
-  { sources, notes, questions, onSource, onNote, onAsk, onSearch }: SearchProps,
-) {
+function suggestions(query: string, props: SearchProps) {
+  const { sources, notes, onSource, onNote, onSearch } = props;
   const results: Suggestion[] = [];
   const term = query.toLowerCase();
   const matches = (text: string) => text.toLowerCase().includes(term);
@@ -90,21 +114,7 @@ function suggestions(
     }
   }
   if (!sources.length) return results;
-  const recent = new Set(questions.slice(-10).reverse());
-  const prompts = [
-    ...[...recent].filter(matches).slice(0, 2),
-    ...studyPrompts(sources),
-  ];
-  for (const label of new Set(prompts)) {
-    if (matches(label))
-      results.push({
-        icon: recent.has(label) ? History : Layers,
-        label,
-        select: () => onAsk(label),
-      });
-    if (results.length === 6) break;
-  }
-  return results;
+  return [...results, ...questionOptions(query, props)].slice(0, 6);
 }
 
 export function WorkspaceSearch(props: SearchProps) {
@@ -116,11 +126,17 @@ export function WorkspaceSearch(props: SearchProps) {
   const text = query.trim();
   const items = open ? suggestions(text, props) : [];
   const selected = items[active];
+  const loading = open && props.preparing && !text;
   const show = () => {
     setActive(-1);
     setOpen(true);
   };
   const choose = (action: () => void) => {
+    if (action === props.onGenerate) {
+      setActive(-1);
+      action();
+      return;
+    }
     setOpen(false);
     setQuery("");
     input.current?.blur();
@@ -220,6 +236,11 @@ export function WorkspaceSearch(props: SearchProps) {
       >
         <Layers size={17} /> Ask
       </button>
+      {loading && !items.length && (
+        <div className="workspace-suggestions" role="status">
+          Generating questions from this PDF…
+        </div>
+      )}
       {items.length > 0 && (
         <div
           className="workspace-suggestions"

@@ -6,6 +6,7 @@ import { modelChoices, modelText } from "./model-transport.ts";
 import type { SemanticRetriever } from "./semantic.ts";
 import { chatOptions, providerKind } from "./providers.ts";
 import { retrieve } from "./retrieval.ts";
+import { generateSuggestions } from "./suggestions.ts";
 import {
   DEFAULT_CONVERSATION_PROMPTS,
   MAX_CONVERSATION_PROMPT_LENGTH,
@@ -124,6 +125,26 @@ export function registerFeatures(
         clearTimeout(timeout);
       }
     });
+  jsonRoute("/api/suggestions", async (body, signal) => {
+    const { sources } = z
+      .object({
+        sources: sourcesSchema
+          .length(1)
+          .refine(
+            ([source]) =>
+              /\.pdf$/i.test(source?.name ?? "") &&
+              source.pages.some((text) => text.trim()),
+          ),
+      })
+      .parse(body);
+    return generateSuggestions(
+      sources[0],
+      store.value,
+      retriever,
+      fetcher,
+      signal,
+    );
+  });
   jsonRoute("/api/search", async (body, signal) => {
     const input = z
       .object({

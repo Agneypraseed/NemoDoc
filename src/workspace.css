@@ -64,6 +64,12 @@
   margin-bottom: 12px;
   font-size: 13px;
 }
+.upload-disclosure {
+  color: var(--muted);
+  font-size: 11px;
+  line-height: 1.5;
+  margin: 0 6px 12px;
+}
 .sidebar-scroll .source-list {
   min-height: 0;
   max-height: 28dvh;
@@ -210,6 +216,14 @@
   border-top: 1px solid var(--line);
   color: var(--accent);
   font-size: 14px;
+}
+.app .chat-welcome button svg {
+  flex: none;
+}
+.app .chat-welcome button,
+.app .chat-suggestions button {
+  overflow-wrap: anywhere;
+  line-height: 1.45;
 }
 .app .chat-welcome button:hover {
   text-decoration: underline;

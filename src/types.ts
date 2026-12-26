@@ -43,6 +43,7 @@ export interface Source {
   kind: "pdf" | "pptx";
   blob: Blob;
   pages: string[];
+  suggestedQuestions?: string[];
   slides?: Slide[];
   pageAspects?: number[];
   size: number;

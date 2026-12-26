@@ -59,6 +59,7 @@ import {
 } from "./lib/save-answer";
 import { saveResearchToNotes } from "./lib/research-report";
 import type { WorkflowRun } from "./workspace-types";
+import { usePdfSuggestions } from "./lib/use-pdf-suggestions";
 import { apiJSON } from "./lib/api";
 import { ConnectionSettings } from "./components/ConnectionSettings";
 import { ConversationPromptSettings } from "./components/ConversationPromptSettings";
@@ -490,6 +491,13 @@ export default function App() {
     (a) => a.id === selectedAnnotation,
   );
   const enabledSources = notebookSources.filter((s) => enabled.has(s.id));
+  const suggestions = usePdfSuggestions(sources, status.configured, setSources);
+  const pdf =
+    source?.kind === "pdf" && enabled.has(source.id) ? source : undefined;
+  const pdfQuestions = pdf?.suggestedQuestions;
+  const questionPrompts = pdfQuestions?.map((question) => [question, question]);
+  const preparingQuestions =
+    !!pdf && status.configured && suggestions.queue.includes(pdf.id);
   const voiceInputAvailable = Boolean(getVoiceRecognitionConstructor());
   useEffect(
     () => () => {
@@ -846,13 +854,23 @@ export default function App() {
           pages[number - 1] = [original, result.text]
             .filter(Boolean)
             .join("\n\n");
-          const updated = { ...s, pages, ocr: { ...s.ocr, [number]: result } };
+          const updated = {
+            ...s,
+            pages,
+            suggestedQuestions: undefined,
+            ocr: { ...s.ocr, [number]: result },
+          };
           void storage
-            .updateSource(s.id, { pages, ocr: updated.ocr })
+            .updateSource(s.id, {
+              pages,
+              ocr: updated.ocr,
+              suggestedQuestions: undefined,
+            })
             .catch(reportStorageError);
           return updated;
         }),
       );
+      if (target.kind === "pdf") suggestions.enqueue(target.id);
       notify("Page text recognized, saved, and ready to search.");
     } catch (e) {
       if ((e as Error).name !== "AbortError") setOcrError((e as Error).message);
@@ -944,6 +962,7 @@ export default function App() {
         );
         await storage.source(imported);
         setSources((list) => [...list, imported]);
+        if (imported.kind === "pdf") suggestions.enqueue(imported.id);
         setEnabled((prev) => new Set([...prev, imported.id]));
         if (activeNotebookRef.current === targetNotebook) {
           setReadingNoteId(undefined);
@@ -1956,6 +1975,11 @@ export default function App() {
             )}
             Add source
           </button>
+          {status.configured && (
+            <p className="upload-disclosure">
+              PDF text is used by your AI provider to suggest questions.
+            </p>
+          )}
           {notebookSources.length > 1 && (
             <label className="source-search">
               <Search size={14} />
@@ -2129,6 +2153,18 @@ export default function App() {
             disabled={!notebook}
             sources={notebookSources}
             notes={notes}
+            pdfQuestions={pdfQuestions}
+            preparing={preparingQuestions}
+            failed={!!pdf && suggestions.failed.has(pdf.id)}
+            onGenerate={
+              pdf &&
+              !pdfQuestions &&
+              !preparingQuestions &&
+              status.configured &&
+              pdf.pages.some((text) => text.trim())
+                ? () => suggestions.enqueue(pdf.id)
+                : undefined
+            }
             questions={generalConversationMessages
               .filter((m) => m.role === "user")
               .map((m) => m.originalPrompt ?? m.content)}
@@ -2493,28 +2529,33 @@ export default function App() {
                               : `your ${enabledSources.length} selected sources`}{" "}
                             with answers linked to the original pages.
                           </p>
-                          <button
-                            disabled={busy}
-                            onClick={() =>
-                              chooseSuggestion(
-                                "Summarize the key ideas in my sources.",
-                              )
-                            }
-                          >
-                            Summarize the key ideas
-                            <ArrowRight size={15} />
-                          </button>
-                          <button
-                            disabled={busy}
-                            onClick={() =>
-                              chooseSuggestion(
-                                "Create five study questions with short answers based on my sources.",
-                              )
-                            }
-                          >
-                            Quiz me on this material
-                            <ArrowRight size={15} />
-                          </button>
+                          {preparingQuestions ? (
+                            <p role="status">
+                              Generating questions from this PDF…
+                            </p>
+                          ) : (
+                            (
+                              questionPrompts?.slice(0, 2) ?? [
+                                [
+                                  "Summarize the key ideas",
+                                  "Summarize the key ideas in my sources.",
+                                ],
+                                [
+                                  "Quiz me on this material",
+                                  "Create five study questions with short answers based on my sources.",
+                                ],
+                              ]
+                            ).map(([label, prompt]) => (
+                              <button
+                                key={label}
+                                disabled={busy}
+                                onClick={() => chooseSuggestion(prompt)}
+                              >
+                                {label}
+                                <ArrowRight size={15} />
+                              </button>
+                            ))
+                          )}
                         </>
                       ) : (
                         <p>
@@ -3028,30 +3069,36 @@ export default function App() {
                     <X size={16} />
                   </button>
                 </header>
-                <div className="prompt-cards">
-                  {[
-                    [
-                      "Summarize sources",
-                      "Summarize the key ideas in my sources.",
-                    ],
-                    [
-                      "Compare ideas",
-                      "What connections can you find between the ideas in my sources?",
-                    ],
-                    [
-                      "Practice questions",
-                      "Create five study questions with short answers based on my sources.",
-                    ],
-                  ].map(([label, prompt]) => (
-                    <button
-                      key={label}
-                      onClick={() => chooseSuggestion(prompt)}
-                      disabled={busy || !enabledSources.length}
-                    >
-                      {label}
-                    </button>
-                  ))}
-                </div>
+                {preparingQuestions ? (
+                  <p role="status">Generating questions from this PDF…</p>
+                ) : (
+                  <div className="prompt-cards">
+                    {(
+                      questionPrompts ?? [
+                        [
+                          "Summarize sources",
+                          "Summarize the key ideas in my sources.",
+                        ],
+                        [
+                          "Compare ideas",
+                          "What connections can you find between the ideas in my sources?",
+                        ],
+                        [
+                          "Practice questions",
+                          "Create five study questions with short answers based on my sources.",
+                        ],
+                      ]
+                    ).map(([label, prompt]) => (
+                      <button
+                        key={label}
+                        onClick={() => chooseSuggestion(prompt)}
+                        disabled={busy || !enabledSources.length}
+                      >
+                        {label}
+                      </button>
+                    ))}
+                  </div>
+                )}
               </section>
             )}
             {retrievalInfo && (

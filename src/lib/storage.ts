@@ -47,7 +47,12 @@ export const storage = {
     patch: Partial<
       Pick<
         Source,
-        "readingState" | "bookmarks" | "pageAspects" | "pages" | "ocr"
+        | "readingState"
+        | "bookmarks"
+        | "pageAspects"
+        | "pages"
+        | "ocr"
+        | "suggestedQuestions"
       >
     >,
   ) {

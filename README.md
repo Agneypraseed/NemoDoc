@@ -23,6 +23,8 @@ Open [NemoDoc](http://127.0.0.1:5173/app). Reading and annotation work before yo
 
 Original notebook documents are stored in the browser. Hosted AI receives the relevant text or selected page images. Agent traces can contain your request and approved source excerpts. Review a trace before sharing it. Browser ZIP backups and server-side credentials, schedules and traces need separate backups.
 
+When a chat model is connected, importing a readable PDF generates five or six suggested questions in the background. NemoDoc uses its notebook retrieval settings to select excerpts for the chat model. If semantic search is enabled, the embedding provider also receives text passages. The questions are saved with the PDF in your browser. Open search with **Ctrl+K** or **Cmd+K** to see them, generate questions for an older PDF, or retry a failed request. Selecting a question fills a draft for you to review before sending.
+
 Use **Agent → Private files** with an installed local Ollama model for sensitive documents. This view processes selected files on your device.
 
 [MIT license](LICENSE)
