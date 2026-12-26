@@ -2,8 +2,6 @@ import type { RefObject } from "react";
 import {
   ArrowUp,
   Square,
-  ChevronDown,
-  ChevronRight,
   NotebookPen,
   Grid2X2,
   Mic,
@@ -24,10 +22,6 @@ interface Props {
   send: () => Promise<void>;
   onStop: () => void;
   notebookSources: unknown[];
-  chatLauncher: RefObject<HTMLButtonElement | null>;
-  panelOpen: boolean;
-  tab: string;
-  closeAssistant: () => void;
   topicNoteNext: boolean;
   setTopicNoteNext: (v: boolean | ((v: boolean) => boolean)) => void;
   suggestionsOpen: boolean;
@@ -51,10 +45,6 @@ export function ConversationComposer({
   send,
   onStop,
   notebookSources,
-  chatLauncher,
-  panelOpen,
-  tab,
-  closeAssistant,
   topicNoteNext,
   setTopicNoteNext,
   suggestionsOpen,
@@ -78,7 +68,7 @@ export function ConversationComposer({
         <textarea
           ref={composer}
           aria-label="Ask about your sources"
-          placeholder="Ask about your sources…"
+          placeholder="Ask, search, or explain…"
           value={draft}
           maxLength={8000}
           onFocus={() => {
@@ -121,31 +111,6 @@ export function ConversationComposer({
       </div>
       <div className="composer-layout">
         <div className="composer-tools">
-          <button
-            type="button"
-            ref={chatLauncher}
-            className="composer-chat-toggle"
-            aria-label={
-              panelOpen && tab === "chat" ? "Close chat" : "Open chat"
-            }
-            title={
-              panelOpen && tab === "chat"
-                ? "Hide conversation"
-                : "Open conversation"
-            }
-            aria-expanded={panelOpen && tab === "chat"}
-            aria-controls="notebook-assistant"
-            onClick={() => {
-              if (panelOpen && tab === "chat") closeAssistant();
-              else openConversation();
-            }}
-          >
-            {panelOpen && tab === "chat" ? (
-              <ChevronDown size={14} aria-hidden="true" />
-            ) : (
-              <ChevronRight size={14} aria-hidden="true" />
-            )}
-          </button>
           <button
             type="button"
             className={`composer-suggestions ${topicNoteNext ? "active" : ""}`}

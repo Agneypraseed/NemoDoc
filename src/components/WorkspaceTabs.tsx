@@ -1,12 +1,15 @@
+import type { RefObject } from "react";
 import { MessageSquare, NotebookPen, Layers, Bot, Network } from "lucide-react";
 
 export type WorkspaceTab = "chat" | "notes" | "studio" | "agent" | "graph";
 
 export function WorkspaceTabs({
+  chatLauncher,
   active,
   open,
   onSelect,
 }: {
+  chatLauncher: RefObject<HTMLButtonElement | null>;
   active: WorkspaceTab;
   open: boolean;
   onSelect: (tab: WorkspaceTab) => void;
@@ -24,6 +27,8 @@ export function WorkspaceTabs({
       ).map(([value, label, Icon]) => (
         <button
           key={value}
+          ref={value === "chat" ? chatLauncher : undefined}
+          aria-controls="notebook-assistant"
           type="button"
           aria-label={label}
           title={label}

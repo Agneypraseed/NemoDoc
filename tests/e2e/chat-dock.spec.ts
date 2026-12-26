@@ -1,6 +1,6 @@
 import { test, expect } from "./fixtures";
 
-test("chat can close without losing a draft; bottom input sends and suggestions appear only on demand", async ({
+test("chat can close without losing a draft; sidebar input sends and suggestions appear only on demand", async ({
   page,
 }) => {
   let calls = 0;
@@ -33,16 +33,17 @@ test("chat can close without losing a draft; bottom input sends and suggestions 
     page.getByRole("region", { name: "Suggested questions" }),
   ).toHaveCount(0);
   await input.fill("Keep this thought");
-  await expect(assistant).toBeHidden();
-  await page.getByRole("button", { name: "Open chat", exact: true }).click();
+  await expect(assistant).toBeVisible();
   await page
     .getByRole("button", { name: "Close assistant", exact: true })
     .click();
   await expect(assistant).toBeHidden();
-  await expect(input).toHaveValue("Keep this thought");
+  await expect(input).toBeHidden();
   await expect(
-    page.getByRole("button", { name: "Open chat", exact: true }),
+    page.getByRole("button", { name: "Chat", exact: true }),
   ).toBeFocused();
+  await page.getByRole("button", { name: "Chat", exact: true }).click();
+  await expect(input).toHaveValue("Keep this thought");
   await page.getByRole("button", { name: "Suggestions", exact: true }).click();
   await expect(
     page.getByRole("region", { name: "Suggested questions" }),
@@ -50,7 +51,7 @@ test("chat can close without losing a draft; bottom input sends and suggestions 
   await page.getByRole("button", { name: /Summarize sources/ }).click();
   await expect(input).toHaveValue("Summarize the key ideas in my sources.");
   expect(calls).toBe(0);
-  await expect(assistant).toBeHidden();
+  await expect(assistant).toBeVisible();
   await expect(input).toBeFocused();
   await input.press("Enter");
   await expect(assistant).toBeVisible();
@@ -77,7 +78,7 @@ test("chat can close without losing a draft; bottom input sends and suggestions 
   await page
     .getByRole("button", { name: "Close assistant", exact: true })
     .click();
-  await page.getByRole("button", { name: "Open chat", exact: true }).click();
+  await page.getByRole("button", { name: "Chat", exact: true }).click();
   await expect(page.locator(".message.assistant")).toContainText(
     "Vertical scrolling",
   );
@@ -108,14 +109,14 @@ test("chat can close without losing a draft; bottom input sends and suggestions 
     .click();
   await page.reload();
   await expect(assistant).toBeHidden();
-  await page.getByRole("button", { name: "Open chat", exact: true }).click();
+  await page.getByRole("button", { name: "Chat", exact: true }).click();
   await expect(page.locator(".message.assistant")).toContainText(
     "Vertical scrolling",
   );
   await expect(page.getByRole("button", { name: "Saved" })).toBeDisabled();
 });
 
-test("mobile bottom chat and on-demand cards fit the viewport and the panel stays above the input", async ({
+test("mobile chat and on-demand cards fit the viewport and the panel stays above the input", async ({
   page,
 }) => {
   await page.setViewportSize({ width: 390, height: 844 });
@@ -128,8 +129,8 @@ test("mobile bottom chat and on-demand cards fit the viewport and the panel stay
   await page.goto("/app");
   await expect(page.locator('[data-page="1"] canvas')).toBeVisible();
   const input = page.getByRole("textbox", { name: "Ask about your sources" });
-  await expect(input).toBeVisible();
-  await page.getByRole("button", { name: "Open chat", exact: true }).click();
+  await expect(input).toBeHidden();
+  await page.getByRole("button", { name: "Chat", exact: true }).click();
   const assistant = page.getByRole("complementary", {
     name: "Notebook assistant",
   });
@@ -152,6 +153,7 @@ test("mobile bottom chat and on-demand cards fit the viewport and the panel stay
   await page
     .getByRole("button", { name: "Close assistant", exact: true })
     .click();
+  await page.getByRole("button", { name: "Ask", exact: true }).click();
   await input.fill("A thought to come back to");
   await page.getByRole("button", { name: "Suggestions", exact: true }).click();
   await expect(
@@ -170,5 +172,11 @@ test("mobile bottom chat and on-demand cards fit the viewport and the panel stay
     .getByRole("button", { name: "Close suggestions", exact: true })
     .click();
   await expect(input).toHaveValue("A thought to come back to");
+  await assistant.locator(".inline-citation").click();
   await expect(assistant).toBeHidden();
+  await expect(page.getByRole("textbox", { name: "Page number" })).toHaveValue(
+    "3",
+  );
+  await page.getByRole("button", { name: "Chat", exact: true }).click();
+  await expect(input).toHaveValue("A thought to come back to");
 });

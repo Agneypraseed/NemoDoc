@@ -635,11 +635,27 @@ test("PDF outlines and exact reading position survive a reload across mixed page
   await page
     .getByRole("button", { name: "Document outline", exact: true })
     .click();
-  await page.getByRole("button", { name: /Chapter two/ }).click();
+  const chapter = page
+    .getByRole("navigation", { name: "Contents" })
+    .getByRole("button", { name: "2 Chapter two", exact: true });
+  await expect(chapter).toBeVisible();
+  await page
+    .getByRole("navigation", { name: "Document navigation" })
+    .getByRole("button", { name: /Chapter two/ })
+    .click();
+  await expect(chapter).toHaveAttribute("aria-current", "page");
   await expect(page.locator('[data-page="2"] canvas')).toBeVisible();
   await page
     .getByRole("button", { name: "Toggle page navigation", exact: true })
     .click();
+  await page
+    .getByRole("button", { name: "Previous page", exact: true })
+    .click();
+  await expect(chapter).not.toHaveAttribute("aria-current", "page");
+  await chapter.click();
+  await expect(
+    page.getByRole("textbox", { name: "Page number", exact: true }),
+  ).toHaveValue("2");
   await page.locator(".page-scroller").evaluate((root) => {
     const el = root.querySelector<HTMLElement>('[data-page="2"]')!;
     root.scrollTop +=

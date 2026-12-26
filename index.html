@@ -1,24 +1,22 @@
 <!doctype html>
-<html lang="en">
+<html lang="en" data-theme="white">
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <meta name="theme-color" content="#f2eee8" />
+    <meta name="theme-color" content="#ffffff" />
     <script>
       try {
         const theme = localStorage.getItem("nemodoc-theme");
-        document.documentElement.dataset.theme =
-          theme === "light" || theme === "dark"
-            ? theme
-            : matchMedia("(prefers-color-scheme: dark)").matches
-              ? "dark"
-              : "light";
+        if (theme === "light" || theme === "dark")
+          document.documentElement.dataset.theme = theme;
+        if (theme === "system")
+          document.documentElement.dataset.theme = matchMedia(
+            "(prefers-color-scheme: dark)",
+          ).matches
+            ? "dark"
+            : "light";
       } catch {
-        document.documentElement.dataset.theme = matchMedia(
-          "(prefers-color-scheme: dark)",
-        ).matches
-          ? "dark"
-          : "light";
+        // Keep the default white theme when storage is unavailable.
       }
     </script>
     <meta

@@ -50,18 +50,6 @@
   background: var(--surface-muted);
   color: var(--accent);
 }
-.composer-chat-toggle {
-  display: grid;
-  place-items: center;
-  width: 34px;
-  height: 34px;
-  border-radius: 50%;
-  color: var(--muted);
-}
-.composer-chat-toggle[aria-expanded="true"] {
-  color: var(--accent);
-  background: var(--surface-quiet);
-}
 .workspace-chat .send-button {
   width: 34px;
   height: 34px;
@@ -158,8 +146,7 @@
   }
 }
 @media (hover: hover) and (pointer: fine) {
-  .composer-suggestions:hover,
-  .composer-chat-toggle:hover {
+  .composer-suggestions:hover {
     background: var(--surface-quiet);
   }
   .chat-suggestions .prompt-cards > button:hover {

@@ -158,6 +158,12 @@ select {
   font-size: 12px;
   padding: 10px;
 }
+@media (max-width: 460px) {
+  .theme-options {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
 .connection-form .modal-description {
   font-size: 11px;
   line-height: 1.6;

@@ -30,7 +30,8 @@ import {
 import { AnswerModeControl, type AnswerMode } from "./AnswerMode";
 import { pdfjs, pdfOptions } from "../lib/documents";
 import { download } from "../lib/storage";
-import { ReaderNavigation } from "./ReaderNavigation";
+import { DocumentContents } from "./DocumentContents";
+import { ReaderNavigation, useDocumentOutline } from "./ReaderNavigation";
 import { AnnotationOverlay } from "./AnnotationOverlay";
 import { exportAnnotatedPdf } from "../lib/pdf-export";
 import { evidenceRects, mergeRectsByLine } from "../lib/evidence";
@@ -54,6 +55,8 @@ interface Selection {
   anchorY: number;
 }
 interface Props {
+  contentsHost?: HTMLElement | null;
+  onContentsSelect?: () => void;
   source?: Source;
   annotations: Annotation[];
   page: number;
@@ -186,6 +189,8 @@ function PdfPage({
 }
 
 export function Reader({
+  contentsHost,
+  onContentsSelect,
   source,
   annotations,
   page,
@@ -216,6 +221,7 @@ export function Reader({
     [zoom, setZoom] = useState(100),
     [doc, setDoc] = useState<pdfjs.PDFDocumentProxy>(),
     [error, setError] = useState("");
+  const outline = useDocumentOutline(doc);
   const [selection, setSelection] = useState<Selection>(),
     [color, setColor] = useState<HighlightColor>("yellow");
   const [selectionQuestion, setSelectionQuestion] = useState("");
@@ -760,6 +766,21 @@ export function Reader({
   };
   return (
     <section className="reader" ref={sizeRef} aria-label="Document reader">
+      {contentsHost &&
+        source &&
+        createPortal(
+          <DocumentContents
+            key={source.id}
+            source={source}
+            outline={outline}
+            page={Number(pageInput)}
+            navigate={(number) => {
+              navigate(number);
+              onContentsSelect?.();
+            }}
+          />,
+          contentsHost,
+        )}
       <div className="reader-toolbar">
         <div className="reader-file">
           <span className={`file-icon ${source?.kind ?? "pdf"}`}>
@@ -1109,6 +1130,7 @@ export function Reader({
       <div className="reader-stage">
         {showNavigation && source && (
           <ReaderNavigation
+            outline={outline}
             source={source}
             doc={doc}
             page={Number(pageInput)}

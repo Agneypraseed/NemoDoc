@@ -12,6 +12,7 @@ import "./chat-rendering.css";
 import "./settings.css";
 import "./glass.css";
 import "./notebook-design.css";
+import "./workspace.css";
 
 const App = lazy(() => import("./App"));
 const NotebookLibraryPage = lazy(

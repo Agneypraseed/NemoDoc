@@ -14,6 +14,7 @@ import {
   Suspense,
   useCallback,
   useEffect,
+  useMemo,
   useRef,
   useState,
   type ComponentProps,
@@ -76,7 +77,8 @@ import {
 } from "./lib/conversation-prompts";
 import type { ConversationPrompts } from "./conversation-prompt-types";
 import { NotebookSearch } from "./components/NotebookSearch";
-import { searchableNotes } from "./lib/search-notes";
+import { WorkspaceSearch } from "./components/WorkspaceSearch";
+import { searchableNotes, type SearchNote } from "./lib/search-notes";
 import { passageAction, passageTitle } from "./lib/passage-label";
 import type {
   AIStatus,
@@ -297,12 +299,15 @@ function SavedAnswerCard({
   );
 }
 
+const singlePane = window.matchMedia("(max-width: 700px)");
+
 export default function App() {
   const { theme, setTheme } = useAppearance();
   const [focusedArtifactId, setFocusedArtifactId] = useState("");
   const [compactLayout, setCompactLayout] = useState(
     () => window.matchMedia("(max-width: 960px)").matches,
   );
+  const [mobile, setMobile] = useState(singlePane.matches);
   const [sidebarCollapsed, setSidebarCollapsed] = useState(() => {
     try {
       return localStorage.getItem("nemodoc-sidebar-collapsed") === "true";
@@ -321,7 +326,9 @@ export default function App() {
     [page, setPage] = useState(1);
   const [navigationKey, setNavigationKey] = useState(0);
   const [artifacts, setArtifacts] = useState<StudyArtifact[]>([]);
-  const [searchNotebook, setSearchNotebook] = useState(false);
+  const [searchNotebook, setSearchNotebook] = useState<string>();
+  const [contentsHost, setContentsHost] = useState<HTMLDivElement | null>(null);
+  const [readingNoteId, setReadingNoteId] = useState<string>();
   const [searchNoteTarget, setSearchNoteTarget] = useState<string>();
   const [evidence, setEvidence] = useState<{
     page: number;
@@ -399,7 +406,10 @@ export default function App() {
   const [sidebarOpen, setSidebarOpen] = useState(false),
     [panelOpen, setPanelOpen] = useState(() => {
       try {
-        return localStorage.getItem("nemodoc-assistant-open") === "true";
+        return (
+          !singlePane.matches &&
+          localStorage.getItem("nemodoc-assistant-open") !== "false"
+        );
       } catch {
         return false;
       }
@@ -449,11 +459,23 @@ export default function App() {
   );
   const panelMessages =
     activePassageNote?.messages ?? generalConversationMessages;
-  const notebookSources = sources.filter((s) => s.notebookId === activeId);
-  const source = notebookSources.find((s) => s.id === sourceId);
-  const notebookAnnotations = annotations.filter((a) =>
-    notebookSources.some((s) => s.id === a.sourceId),
+  const notebookSources = useMemo(
+    () => sources.filter((s) => s.notebookId === activeId),
+    [sources, activeId],
   );
+  const source = notebookSources.find((s) => s.id === sourceId);
+  const notebookAnnotations = useMemo(
+    () =>
+      annotations.filter((a) =>
+        notebookSources.some((s) => s.id === a.sourceId),
+      ),
+    [annotations, notebookSources],
+  );
+  const notes = useMemo(
+    () => (notebook ? searchableNotes(notebook, notebookAnnotations) : []),
+    [notebook, notebookAnnotations],
+  );
+  const readingNote = notes.find((note) => note.id === readingNoteId);
   const filteredAnnotations = notebookAnnotations
     .filter(
       (annotation) =>
@@ -476,7 +498,12 @@ export default function App() {
     [],
   );
   useEffect(() => {
-    if (!searchNoteTarget || searchNotebook || tab !== "notes" || !panelOpen)
+    if (
+      !searchNoteTarget ||
+      searchNotebook !== undefined ||
+      tab !== "notes" ||
+      !panelOpen
+    )
       return;
     const target = document.getElementById(searchNoteTarget);
     if (target instanceof HTMLDetailsElement) target.open = true;
@@ -509,6 +536,11 @@ export default function App() {
       sidebarLauncher.current?.focus();
     }
   }, [compactLayout, sidebarVisible]);
+  useEffect(() => {
+    const updateLayout = () => setMobile(singlePane.matches);
+    singlePane.addEventListener("change", updateLayout);
+    return () => singlePane.removeEventListener("change", updateLayout);
+  }, []);
   useEffect(() => {
     const query = window.matchMedia("(max-width: 960px)");
     const resize = () => {
@@ -682,7 +714,9 @@ export default function App() {
       if (event.key === "Escape") {
         setSuggestionsOpen(false);
         chatDock.current
-          ?.querySelector<HTMLButtonElement>(".composer-suggestions")
+          ?.querySelector<HTMLButtonElement>(
+            '[aria-controls="chat-suggestions"]',
+          )
           ?.focus();
       }
     };
@@ -695,11 +729,13 @@ export default function App() {
   }, [suggestionsOpen]);
   const closeAssistant = () => {
     setPanelOpen(false);
+    setSuggestionsOpen(false);
     chatLauncher.current?.focus();
   };
   useEffect(() => {
     try {
-      localStorage.setItem("nemodoc-assistant-open", String(panelOpen));
+      if (!singlePane.matches)
+        localStorage.setItem("nemodoc-assistant-open", String(panelOpen));
     } catch {
       /* Optional preference. */
     }
@@ -723,6 +759,7 @@ export default function App() {
     }
   };
   const openNotebook = (id: string) => {
+    setReadingNoteId(undefined);
     abort.current?.abort();
     setActiveId(id);
     const resumed = sources.find((s) => s.notebookId === id);
@@ -738,7 +775,12 @@ export default function App() {
     setSidebarOpen(false);
     setModal(null);
   };
+  const revealReader = () => {
+    setSidebarOpen(false);
+    if (singlePane.matches) setPanelOpen(false);
+  };
   const openSource = (id: string, pageNumber?: number) => {
+    setReadingNoteId(undefined);
     setMarginAnchor(undefined);
     setMarginOffset(46);
     setSourceId(id);
@@ -747,7 +789,7 @@ export default function App() {
     );
     setNavigationKey((key) => key + 1);
     setContext(undefined);
-    setSidebarOpen(false);
+    revealReader();
     setEvidence(undefined);
   };
   const showCitation = (c: Citation) => {
@@ -904,6 +946,7 @@ export default function App() {
         setSources((list) => [...list, imported]);
         setEnabled((prev) => new Set([...prev, imported.id]));
         if (activeNotebookRef.current === targetNotebook) {
+          setReadingNoteId(undefined);
           setSourceId(imported.id);
           setPage(1);
         }
@@ -1725,6 +1768,7 @@ export default function App() {
             source,
             page,
             navigationKey,
+            keyboardEnabled: !(mobile && panelOpen) && !sidebarOpen,
             setPage,
             evidence,
             onUndo: undoAnnotation,
@@ -1743,6 +1787,8 @@ export default function App() {
     return (
       <Reader
         {...pane}
+        contentsHost={kind === "primary" ? contentsHost : null}
+        onContentsSelect={revealReader}
         annotations={annotations}
         onAnnotate={addAnnotation}
         onAsk={(quote, page, question, anchorY, rects) => {
@@ -1760,11 +1806,9 @@ export default function App() {
           }
           setContext(selection);
           setTab("chat");
-          if (kind === "comparison") composer.current?.focus();
-          else {
-            setDraft("");
-            setTimeout(() => composer.current?.focus(), 0);
-          }
+          setPanelOpen(true);
+          if (kind === "primary") setDraft("");
+          requestAnimationFrame(() => composer.current?.focus());
         }}
         answerMode={answerMode}
         onAnswerMode={setAnswerMode}
@@ -1783,6 +1827,34 @@ export default function App() {
           if (target) askImage(target, number, image);
         }}
       />
+    );
+  };
+  const readNote = (note: SearchNote) => {
+    setCompareId("");
+    setReadingNoteId(note.id);
+    revealReader();
+  };
+  const openNote = (note: SearchNote) => {
+    if (note.kind === "passage") {
+      openPassageNote(note.id);
+      return;
+    }
+    setTab("notes");
+    setPanelOpen(true);
+    setNotesView(
+      note.kind === "answer"
+        ? "answers"
+        : note.kind === "highlight"
+          ? "highlights"
+          : "scratchpad",
+    );
+    setAnnotationFilter("");
+    setSearchNoteTarget(
+      note.kind === "answer"
+        ? `saved-answer-${note.id}`
+        : note.kind === "highlight"
+          ? `annotation-${note.id}`
+          : "notebook-note",
     );
   };
   if (!ready) return <NotebookLoading />;
@@ -1863,114 +1935,152 @@ export default function App() {
             <PanelLeftClose size={18} />
           </button>
         </div>
-        <button className="nav-item" onClick={() => setModal("library")}>
-          <Grid2X2 size={17} />
-          All notebooks<span>{notebooks.length}</span>
-        </button>
-        <div className="sidebar-section-heading">
-          <span>SOURCES</span>
-          <span>{notebookSources.length}</span>
-        </div>
-        <button
-          className="add-source"
-          disabled={!!importing || !notebook}
-          onClick={() => input.current?.click()}
-        >
-          {importing ? (
-            <LoaderCircle className="spin" size={16} />
-          ) : (
-            <Plus size={16} />
+        <div className="sidebar-scroll">
+          <button className="nav-item" onClick={() => setModal("library")}>
+            <Grid2X2 size={17} />
+            All notebooks<span>{notebooks.length}</span>
+          </button>
+          <div className="sidebar-section-heading">
+            <span>SOURCES</span>
+            <span>{notebookSources.length}</span>
+          </div>
+          <button
+            className="add-source"
+            disabled={!!importing || !notebook}
+            onClick={() => input.current?.click()}
+          >
+            {importing ? (
+              <LoaderCircle className="spin" size={16} />
+            ) : (
+              <Plus size={16} />
+            )}
+            Add source
+          </button>
+          {notebookSources.length > 1 && (
+            <label className="source-search">
+              <Search size={14} />
+              <input
+                aria-label="Filter sources"
+                placeholder="Find a source…"
+                value={filter}
+                onChange={(e) => setFilter(e.target.value)}
+              />
+            </label>
           )}
-          Add source
-        </button>
-        <label className="source-search">
-          <Search size={14} />
-          <input
-            aria-label="Filter sources"
-            placeholder="Find a source…"
-            value={filter}
-            onChange={(e) => setFilter(e.target.value)}
-          />
-          <span>⌕</span>
-        </label>
-        {notebookSources.length > 0 && (
-          <label className="select-all">
-            <input
-              type="checkbox"
-              checked={enabledSources.length === notebookSources.length}
-              onChange={(e) =>
-                setEnabled((prev) => {
-                  const next = new Set(prev);
-                  notebookSources.forEach((s) => {
-                    if (e.target.checked) next.add(s.id);
-                    else next.delete(s.id);
-                  });
-                  return next;
-                })
-              }
-            />
-            <span>Select all sources</span>
-          </label>
-        )}
-        <div className="source-list">
-          {notebookSources
-            .filter((s) => s.name.toLowerCase().includes(filter.toLowerCase()))
-            .map((s) => (
-              <div
-                key={s.id}
-                className={`source-row ${sourceId === s.id ? "active" : ""}`}
-              >
-                <input
-                  type="checkbox"
-                  aria-label={`Use ${s.name} in chat`}
-                  checked={enabled.has(s.id)}
-                  onChange={(e) =>
-                    setEnabled((prev) => {
-                      const next = new Set(prev);
+          {notebookSources.length > 1 && (
+            <label className="select-all">
+              <input
+                type="checkbox"
+                checked={enabledSources.length === notebookSources.length}
+                onChange={(e) =>
+                  setEnabled((prev) => {
+                    const next = new Set(prev);
+                    notebookSources.forEach((s) => {
                       if (e.target.checked) next.add(s.id);
                       else next.delete(s.id);
-                      return next;
-                    })
-                  }
-                />
-                <button
-                  className="source-open"
-                  onClick={() => openSource(s.id)}
+                    });
+                    return next;
+                  })
+                }
+              />
+              <span>Select all sources</span>
+            </label>
+          )}
+          <div className="source-list">
+            {notebookSources
+              .filter(
+                (s) =>
+                  notebookSources.length < 2 ||
+                  s.name.toLowerCase().includes(filter.toLowerCase()),
+              )
+              .map((s) => (
+                <div
+                  key={s.id}
+                  className={`source-row ${!readingNote && sourceId === s.id ? "active" : ""}`}
                 >
-                  <span className={`source-document-icon ${s.kind}`}>
-                    <FileText size={17} />
-                  </span>
-                  <span>
-                    <strong>{s.name.replace(/\.(pdf|pptx)$/i, "")}</strong>
-                    <small>
-                      {s.kind.toUpperCase()} · {s.pages.length}{" "}
-                      {s.kind === "pptx" ? "slides" : "pages"}
-                    </small>
-                  </span>
-                </button>
-                <button
-                  className="source-remove icon-button small"
-                  aria-label={`Remove ${s.name}`}
-                  title="Remove source"
-                  onClick={() => void removeSource(s)}
-                >
-                  <X size={13} />
-                </button>
+                  <input
+                    type="checkbox"
+                    aria-label={`Use ${s.name} in chat`}
+                    checked={enabled.has(s.id)}
+                    onChange={(e) =>
+                      setEnabled((prev) => {
+                        const next = new Set(prev);
+                        if (e.target.checked) next.add(s.id);
+                        else next.delete(s.id);
+                        return next;
+                      })
+                    }
+                  />
+                  <button
+                    className="source-open"
+                    onClick={() => openSource(s.id)}
+                  >
+                    <span className={`source-document-icon ${s.kind}`}>
+                      <FileText size={17} />
+                    </span>
+                    <span>
+                      <strong>{s.name.replace(/\.(pdf|pptx)$/i, "")}</strong>
+                      <small>
+                        {s.kind.toUpperCase()} · {s.pages.length}{" "}
+                        {s.kind === "pptx" ? "slides" : "pages"}
+                      </small>
+                    </span>
+                  </button>
+                  <button
+                    className="source-remove icon-button small"
+                    aria-label={`Remove ${s.name}`}
+                    title="Remove source"
+                    onClick={() => void removeSource(s)}
+                  >
+                    <X size={13} />
+                  </button>
+                </div>
+              ))}
+            {!notebookSources.length && (
+              <div className="source-empty">
+                <Layers size={25} strokeWidth={1.3} />
+                <p>Your ideas start here.</p>
+                <span>
+                  Drop a PDF or slide deck
+                  <br />
+                  anywhere in this workspace.
+                </span>
               </div>
-            ))}
-          {!notebookSources.length && (
-            <div className="source-empty">
-              <Layers size={25} strokeWidth={1.3} />
-              <p>Your ideas start here.</p>
-              <span>
-                Drop a PDF or slide deck
-                <br />
-                anywhere in this workspace.
-              </span>
-            </div>
+            )}
+          </div>
+          <div ref={setContentsHost} />
+          <div className="sidebar-section-heading">Notes</div>
+          {notes.length ? (
+            notes.map((note) => (
+              <button
+                key={note.id}
+                className="contents-link"
+                aria-current={readingNote === note ? "true" : undefined}
+                title={note.title}
+                onClick={() => readNote(note)}
+              >
+                <NotebookPen size={15} />
+                <span>{note.title}</span>
+              </button>
+            ))
+          ) : (
+            <button
+              className="contents-link"
+              onClick={() => {
+                setSidebarOpen(false);
+                setTab("notes");
+                setNotesView("scratchpad");
+                setPanelOpen(true);
+                requestAnimationFrame(() =>
+                  document.getElementById("notebook-note")?.focus(),
+                );
+              }}
+            >
+              <NotebookPen size={15} />
+              Write a note
+            </button>
           )}
         </div>
-        <div className="sidebar-spacer" />
         <div className="sidebar-bottom">
           <button
             aria-label="Help and shortcuts"
@@ -2014,7 +2124,25 @@ export default function App() {
               <h1>{notebook?.title ?? "Welcome"}</h1>
             </button>
           </div>
+          <WorkspaceSearch
+            key={activeId}
+            disabled={!notebook}
+            sources={notebookSources}
+            notes={notes}
+            questions={generalConversationMessages
+              .filter((m) => m.role === "user")
+              .map((m) => m.originalPrompt ?? m.content)}
+            onSearch={setSearchNotebook}
+            onAsk={(question) => {
+              openConversation();
+              if (question) setDraft(question);
+              requestAnimationFrame(() => composer.current?.focus());
+            }}
+            onSource={openSource}
+            onNote={readNote}
+          />
           <WorkspaceTabs
+            chatLauncher={chatLauncher}
             active={tab}
             open={panelOpen}
             onSelect={(value) => {
@@ -2029,15 +2157,6 @@ export default function App() {
           <div className="header-actions">
             <button
               className="icon-button"
-              aria-label="Search ideas"
-              title="Search ideas"
-              disabled={!notebook}
-              onClick={() => setSearchNotebook(true)}
-            >
-              <Search size={16} />
-            </button>
-            <button
-              className="icon-button"
               aria-label={compareId ? "Close comparison" : "Compare sources"}
               title={compareId ? "Close comparison" : "Compare sources"}
               disabled={notebookSources.length < 2}
@@ -2046,6 +2165,7 @@ export default function App() {
                 else {
                   const second = notebookSources.find((s) => s.id !== sourceId);
                   if (second) {
+                    setReadingNoteId(undefined);
                     setCompareId(second.id);
                     setComparePage(second.readingState?.page ?? 1);
                     setPanelOpen(false);
@@ -2092,7 +2212,14 @@ export default function App() {
             .filter(Boolean)
             .join(" ")}
         >
-          <div className="reading-workspace">
+          <div
+            className="reading-workspace"
+            inert={
+              mobile &&
+              panelOpen &&
+              !(tab === "chat" && activePassageNote?.card?.x !== undefined)
+            }
+          >
             {compareId && (
               <div className="comparison-controls">
                 <label>
@@ -2171,10 +2298,39 @@ export default function App() {
                 </button>
               </div>
             )}
-            <div className="readers-grid">
-              {renderReader("primary")}
-              {compareId && renderReader("comparison")}
-            </div>
+            {readingNote ? (
+              <article className="note-reader" key={readingNote.id}>
+                <div>
+                  <button
+                    className="subtle-button"
+                    onClick={() => setReadingNoteId(undefined)}
+                  >
+                    <BookOpen size={16} />
+                    Back to reader
+                  </button>
+                  <button
+                    className="subtle-button"
+                    onClick={() => openNote(readingNote)}
+                  >
+                    <NotebookPen size={16} />
+                    {readingNote.kind === "passage"
+                      ? "Open conversation"
+                      : "Open in Notes"}
+                  </button>
+                </div>
+                <h2>{readingNote.title}</h2>
+                <MathMarkdown components={{ img: ({ alt }) => <>{alt}</> }}>
+                  {readingNote.kind === "answer"
+                    ? readingNote.text.slice(readingNote.title.length).trim()
+                    : readingNote.text}
+                </MathMarkdown>
+              </article>
+            ) : (
+              <div className="readers-grid">
+                {renderReader("primary")}
+                {compareId && renderReader("comparison")}
+              </div>
+            )}
           </div>
           <AssistantPanel
             key={activeId}
@@ -2210,19 +2366,26 @@ export default function App() {
               closeAssistant();
             }}
             title={
-              tab === "chat"
-                ? activePassageNote
-                  ? `${passageAction(activePassageNote.question)} · ${source?.kind === "pptx" ? "Slide" : "Page"} ${activePassageNote.page}`
-                  : marginAnchor
-                    ? `Ask · ${notebookSources.find((s) => s.id === marginAnchor.sourceId)?.kind === "pptx" ? "Slide" : "Page"} ${marginAnchor.page}`
-                    : "Conversation"
-                : tab === "notes"
-                  ? "Notes"
-                  : tab === "studio"
-                    ? "Studio"
-                    : tab === "graph"
-                      ? "Graph"
-                      : "Agent"
+              tab === "chat" ? (
+                activePassageNote ? (
+                  `${passageAction(activePassageNote.question)} · ${source?.kind === "pptx" ? "Slide" : "Page"} ${activePassageNote.page}`
+                ) : marginAnchor ? (
+                  `Ask · ${notebookSources.find((s) => s.id === marginAnchor.sourceId)?.kind === "pptx" ? "Slide" : "Page"} ${marginAnchor.page}`
+                ) : (
+                  <>
+                    <MessageSquare size={17} />
+                    Conversation
+                  </>
+                )
+              ) : tab === "notes" ? (
+                "Notes"
+              ) : tab === "studio" ? (
+                "Studio"
+              ) : tab === "graph" ? (
+                "Graph"
+              ) : (
+                "Agent"
+              )
             }
             aria-label="Notebook assistant"
             onKeyDown={(event) => {
@@ -2238,7 +2401,7 @@ export default function App() {
                 notebookId={activeId}
                 title={notebook.title}
                 sources={notebookSources}
-                notes={searchableNotes(notebook, notebookAnnotations)}
+                notes={notes}
                 artifacts={artifacts}
                 onCitation={showCitation}
                 onSource={(id) => openSource(id)}
@@ -2246,29 +2409,7 @@ export default function App() {
                   setFocusedArtifactId(id);
                   setTab("studio");
                 }}
-                onNote={(note) => {
-                  if (note.kind === "passage") {
-                    openPassageNote(note.id);
-                    return;
-                  }
-                  setTab("notes");
-                  setPanelOpen(true);
-                  setNotesView(
-                    note.kind === "answer"
-                      ? "answers"
-                      : note.kind === "highlight"
-                        ? "highlights"
-                        : "scratchpad",
-                  );
-                  setAnnotationFilter("");
-                  setSearchNoteTarget(
-                    note.kind === "answer"
-                      ? `saved-answer-${note.id}`
-                      : note.kind === "highlight"
-                        ? `annotation-${note.id}`
-                        : "notebook-note",
-                  );
-                }}
+                onNote={openNote}
               />
             ) : tab === "agent" ? (
               <AgentPanel
@@ -2343,6 +2484,45 @@ export default function App() {
                   {!panelMessages.length ? (
                     <div className="chat-welcome">
                       <h2>Ask a question</h2>
+                      {enabledSources.length ? (
+                        <>
+                          <p>
+                            Explore{" "}
+                            {enabledSources.length === 1
+                              ? enabledSources[0].name
+                              : `your ${enabledSources.length} selected sources`}{" "}
+                            with answers linked to the original pages.
+                          </p>
+                          <button
+                            disabled={busy}
+                            onClick={() =>
+                              chooseSuggestion(
+                                "Summarize the key ideas in my sources.",
+                              )
+                            }
+                          >
+                            Summarize the key ideas
+                            <ArrowRight size={15} />
+                          </button>
+                          <button
+                            disabled={busy}
+                            onClick={() =>
+                              chooseSuggestion(
+                                "Create five study questions with short answers based on my sources.",
+                              )
+                            }
+                          >
+                            Quiz me on this material
+                            <ArrowRight size={15} />
+                          </button>
+                        </>
+                      ) : (
+                        <p>
+                          {notebookSources.length
+                            ? "Select a source in the sidebar to ask a question."
+                            : "Add a PDF or slide deck to start a conversation."}
+                        </p>
+                      )}
                     </div>
                   ) : (
                     <div className="messages" aria-live="polite">
@@ -2823,134 +3003,133 @@ export default function App() {
               </div>
             )}
           </AssistantPanel>
-        </div>
-        <div
-          ref={chatDock}
-          className="workspace-chat chat-composer-area"
-          aria-label="Notebook chat"
-          hidden={panelOpen && tab === "agent"}
-        >
-          {suggestionsOpen && (
-            <section
-              id="chat-suggestions"
-              className="chat-suggestions"
-              aria-label="Suggested questions"
-            >
-              <header>
+          <div
+            ref={chatDock}
+            className="workspace-chat chat-composer-area"
+            aria-label="Notebook chat"
+            hidden={!panelOpen || tab === "agent"}
+          >
+            {suggestionsOpen && (
+              <section
+                id="chat-suggestions"
+                className="chat-suggestions"
+                aria-label="Suggested questions"
+              >
+                <header>
+                  <div>
+                    <strong>Suggested questions</strong>
+                  </div>
+                  <button
+                    type="button"
+                    className="icon-button small"
+                    aria-label="Close suggestions"
+                    onClick={() => setSuggestionsOpen(false)}
+                  >
+                    <X size={16} />
+                  </button>
+                </header>
+                <div className="prompt-cards">
+                  {[
+                    [
+                      "Summarize sources",
+                      "Summarize the key ideas in my sources.",
+                    ],
+                    [
+                      "Compare ideas",
+                      "What connections can you find between the ideas in my sources?",
+                    ],
+                    [
+                      "Practice questions",
+                      "Create five study questions with short answers based on my sources.",
+                    ],
+                  ].map(([label, prompt]) => (
+                    <button
+                      key={label}
+                      onClick={() => chooseSuggestion(prompt)}
+                      disabled={busy || !enabledSources.length}
+                    >
+                      {label}
+                    </button>
+                  ))}
+                </div>
+              </section>
+            )}
+            {retrievalInfo && (
+              <small className="retrieval-info" role="status">
+                {retrievalInfo}
+              </small>
+            )}
+            {visual && (
+              <div className="visual-context">
+                <img
+                  src={visual.image}
+                  alt="Selected page for visual question"
+                />
+                <span>Page {visual.page} · ask about this image</span>
+                <button
+                  className="icon-button small"
+                  aria-label="Remove page image"
+                  onClick={() => setVisual(undefined)}
+                >
+                  <X size={14} />
+                </button>
+              </div>
+            )}
+            {chatError && (
+              <div className="chat-error" role="alert">
+                {chatError}
+                <button
+                  aria-label="Dismiss chat error"
+                  className="icon-button small"
+                  onClick={() => setChatError("")}
+                >
+                  <X size={13} />
+                </button>
+              </div>
+            )}
+            {context && (
+              <div className="quote-context">
                 <div>
-                  <strong>Suggested questions</strong>
+                  <span>Selected passage · p. {context.page}</span>
+                  <p>{context.quote}</p>
                 </div>
                 <button
-                  type="button"
                   className="icon-button small"
-                  aria-label="Close suggestions"
-                  onClick={() => setSuggestionsOpen(false)}
+                  aria-label="Clear selected passage"
+                  onClick={() => setContext(undefined)}
                 >
-                  <X size={16} />
+                  <X size={14} />
                 </button>
-              </header>
-              <div className="prompt-cards">
-                {[
-                  [
-                    "Summarize sources",
-                    "Summarize the key ideas in my sources.",
-                  ],
-                  [
-                    "Compare ideas",
-                    "What connections can you find between the ideas in my sources?",
-                  ],
-                  [
-                    "Practice questions",
-                    "Create five study questions with short answers based on my sources.",
-                  ],
-                ].map(([label, prompt]) => (
-                  <button
-                    key={label}
-                    onClick={() => chooseSuggestion(prompt)}
-                    disabled={busy || !enabledSources.length}
-                  >
-                    {label}
-                  </button>
-                ))}
               </div>
-            </section>
-          )}
-          {retrievalInfo && (
-            <small className="retrieval-info" role="status">
-              {retrievalInfo}
-            </small>
-          )}
-          {visual && (
-            <div className="visual-context">
-              <img src={visual.image} alt="Selected page for visual question" />
-              <span>Page {visual.page} · ask about this image</span>
-              <button
-                className="icon-button small"
-                aria-label="Remove page image"
-                onClick={() => setVisual(undefined)}
-              >
-                <X size={14} />
-              </button>
-            </div>
-          )}
-          {chatError && (
-            <div className="chat-error" role="alert">
-              {chatError}
-              <button
-                aria-label="Dismiss chat error"
-                className="icon-button small"
-                onClick={() => setChatError("")}
-              >
-                <X size={13} />
-              </button>
-            </div>
-          )}
-          {context && (
-            <div className="quote-context">
-              <div>
-                <span>Selected passage · p. {context.page}</span>
-                <p>{context.quote}</p>
-              </div>
-              <button
-                className="icon-button small"
-                aria-label="Clear selected passage"
-                onClick={() => setContext(undefined)}
-              >
-                <X size={14} />
-              </button>
-            </div>
-          )}
-          <ConversationComposer
-            {...{
-              answerMode,
-              status,
-              composer,
-              draft,
-              busy,
-              activePassageNote,
-              openConversation,
-              setDraft,
-              notebookSources,
-              chatLauncher,
-              panelOpen,
-              tab,
-              closeAssistant,
-              topicNoteNext,
-              setTopicNoteNext,
-              suggestionsOpen,
-              setSuggestionsOpen,
-              voiceActive,
-              voiceInputAvailable,
-              toggleVoiceInput,
-              setAnswerMode,
-              context,
-              enabledSources,
-            }}
-            send={async () => {
-              await send();
-            }}
-            onStop={() => abort.current?.abort()}
-          />
+            )}
+            <ConversationComposer
+              {...{
+                answerMode,
+                status,
+                composer,
+                draft,
+                busy,
+                activePassageNote,
+                openConversation,
+                setDraft,
+                notebookSources,
+                topicNoteNext,
+                setTopicNoteNext,
+                suggestionsOpen,
+                setSuggestionsOpen,
+                voiceActive,
+                voiceInputAvailable,
+                toggleVoiceInput,
+                setAnswerMode,
+                context,
+                enabledSources,
+              }}
+              send={async () => {
+                await send();
+              }}
+              onStop={() => abort.current?.abort()}
+            />
+          </div>
         </div>
       </main>
       {toast && (
@@ -3081,35 +3260,14 @@ export default function App() {
           </div>
         </Modal>
       )}
-      {searchNotebook && (
+      {searchNotebook !== undefined && (
         <NotebookSearch
+          initialQuery={searchNotebook}
           sources={enabledSources}
-          notes={notebook ? searchableNotes(notebook, notebookAnnotations) : []}
+          notes={notes}
           onCitation={showCitation}
-          onNote={(note) => {
-            if (note.kind === "passage") {
-              openPassageNote(note.id);
-              return;
-            }
-            setTab("notes");
-            setPanelOpen(true);
-            setNotesView(
-              note.kind === "answer"
-                ? "answers"
-                : note.kind === "highlight"
-                  ? "highlights"
-                  : "scratchpad",
-            );
-            setAnnotationFilter("");
-            setSearchNoteTarget(
-              note.kind === "answer"
-                ? `saved-answer-${note.id}`
-                : note.kind === "highlight"
-                  ? `annotation-${note.id}`
-                  : "notebook-note",
-            );
-          }}
-          onClose={() => setSearchNotebook(false)}
+          onNote={openNote}
+          onClose={() => setSearchNotebook(undefined)}
         />
       )}
       {modal === "help" && (

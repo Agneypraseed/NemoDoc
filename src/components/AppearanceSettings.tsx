@@ -1,4 +1,4 @@
-import { Monitor, Moon, Sun } from "lucide-react";
+import { Leaf, Monitor, Moon, Sun } from "lucide-react";
 import type { Theme } from "../lib/appearance";
 
 export function AppearanceSettings({
@@ -18,7 +18,8 @@ export function AppearanceSettings({
       >
         {(
           [
-            ["light", "Light", Sun],
+            ["white", "White", Sun],
+            ["light", "Light", Leaf],
             ["dark", "Dark", Moon],
             ["system", "System", Monitor],
           ] as const

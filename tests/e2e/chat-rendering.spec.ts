@@ -26,6 +26,7 @@ for (const mode of ["quick", "deep"] as const) {
     await expect(page.locator('[data-page="1"] canvas')).toBeVisible({
       timeout: 15000,
     });
+    await page.getByRole("button", { name: "Chat", exact: true }).click();
     await page
       .getByRole("group", { name: "Answer detail" })
       .getByRole("button", { name: mode === "quick" ? "Quick" : "Deep" })
@@ -63,6 +64,7 @@ for (const mode of ["quick", "deep"] as const) {
     ).toBe(true);
     await page.screenshot({ path: `output/chat-rendering-${mode}-mobile.png` });
     await page.reload();
+    await page.getByRole("button", { name: "Chat", exact: true }).click();
     await expect(page.locator(".message-question")).toHaveText(question);
     await expect(page.locator(".message.assistant h2")).toHaveText(
       "A clear answer",

@@ -15,6 +15,8 @@ test("PDF reader layouts, selection, notes, persistence, search, and export", as
   ).toBeVisible();
   await expect(page.locator('[data-page="1"] canvas')).toBeVisible();
   await page.screenshot({ path: "test-results/desktop.png" });
+  // Give Book view enough width for a two-page spread.
+  await page.getByRole("button", { name: "Close assistant" }).click();
   await openReaderTools(page);
   await page
     .getByRole("button", { name: "Horizontal view", exact: true })

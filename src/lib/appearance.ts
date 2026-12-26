@@ -1,15 +1,22 @@
 import { useEffect, useState } from "react";
 
-export type Theme = "light" | "dark" | "system";
+export type Theme = "white" | "light" | "dark" | "system";
+
+const themeColors = {
+  white: "#ffffff",
+  light: "#f5f3ed",
+  dark: "#171d19",
+};
 
 function readTheme(): Theme {
   try {
     const saved = localStorage.getItem("nemodoc-theme");
-    if (saved === "light" || saved === "dark") return saved;
+    if (saved === "light" || saved === "dark" || saved === "system")
+      return saved;
   } catch {
     /* Keep appearance usable when browser storage is unavailable. */
   }
-  return "system";
+  return "white";
 }
 
 export function useAppearance() {
@@ -22,7 +29,7 @@ export function useAppearance() {
       document.documentElement.dataset.theme = resolved;
       document
         .querySelector('meta[name="theme-color"]')
-        ?.setAttribute("content", resolved === "dark" ? "#14161b" : "#f2eee8");
+        ?.setAttribute("content", themeColors[resolved]);
     };
     apply();
     system.addEventListener("change", apply);

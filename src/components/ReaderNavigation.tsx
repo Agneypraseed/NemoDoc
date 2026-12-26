@@ -81,18 +81,7 @@ function Thumbnail({
   return <canvas ref={ref} className="page-thumbnail" />;
 }
 
-export function ReaderNavigation({
-  source,
-  doc,
-  page,
-  navigate,
-}: {
-  source: Source;
-  doc?: pdfjs.PDFDocumentProxy;
-  page: number;
-  navigate: (page: number) => void;
-}) {
-  const [tab, setTab] = useState<"pages" | "outline" | "bookmarks">("pages");
+export function useDocumentOutline(doc?: pdfjs.PDFDocumentProxy) {
   const [outline, setOutline] = useState<
     { title: string; page: number; depth: number }[]
   >([]);
@@ -129,6 +118,23 @@ export function ReaderNavigation({
       alive = false;
     };
   }, [doc]);
+  return outline;
+}
+
+export function ReaderNavigation({
+  outline,
+  source,
+  doc,
+  page,
+  navigate,
+}: {
+  outline: ReturnType<typeof useDocumentOutline>;
+  source: Source;
+  doc?: pdfjs.PDFDocumentProxy;
+  page: number;
+  navigate: (page: number) => void;
+}) {
+  const [tab, setTab] = useState<"pages" | "outline" | "bookmarks">("pages");
   const pages =
     tab === "bookmarks"
       ? (source.bookmarks ?? [])

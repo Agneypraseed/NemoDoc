@@ -1,0 +1,346 @@
+/* Notebook shell */
+.app {
+  padding: 0;
+  gap: 0;
+  --header-height: 68px;
+}
+.app .workspace-header {
+  position: relative;
+  z-index: 22;
+  height: var(--header-height);
+  gap: clamp(12px, 1.4vw, 26px);
+  padding-inline: 24px;
+}
+.app .breadcrumbs {
+  flex: 0 1 220px;
+  min-width: 90px;
+}
+.app .workspace-search {
+  max-width: 650px;
+}
+.app .header-actions {
+  flex: none;
+  gap: 3px;
+  color: var(--text);
+}
+.app .workspace-tabs button {
+  font-size: 13px;
+  color: var(--text);
+}
+.app .sidebar {
+  width: clamp(232px, 19vw, 308px);
+  border-width: 0 1px 0 0;
+  border-radius: 0;
+  padding: 0;
+  z-index: 50;
+}
+.app .sidebar-backdrop {
+  z-index: 49;
+}
+.sidebar-brand {
+  height: var(--header-height);
+  flex: none;
+  border-bottom: 1px solid var(--line);
+  padding: 0 18px;
+}
+.sidebar-scroll {
+  flex: 1;
+  padding: 14px;
+  overflow: auto;
+  scrollbar-width: thin;
+}
+.sidebar-scroll .nav-item,
+.sidebar-bottom button {
+  font-size: 14px;
+}
+.app .sidebar-section-heading {
+  align-items: center;
+  margin: 24px 10px 12px;
+  font-size: 11px;
+  text-transform: uppercase;
+  letter-spacing: 1px;
+}
+.sidebar-scroll .add-source {
+  margin-bottom: 12px;
+  font-size: 13px;
+}
+.sidebar-scroll .source-list {
+  min-height: 0;
+  max-height: 28dvh;
+}
+.sidebar-scroll .source-open strong {
+  font-size: 13px;
+}
+.sidebar-scroll .source-open small {
+  font-size: 11px;
+}
+.sidebar-scroll .source-row.active .source-open strong {
+  color: var(--accent);
+}
+.contents-scroll {
+  max-height: 42dvh;
+  overflow-y: auto;
+  scrollbar-width: thin;
+}
+.contents-link {
+  display: flex;
+  align-items: baseline;
+  text-align: left;
+  width: 100%;
+  padding: 9px 10px;
+  gap: 10px;
+  color: var(--text);
+  border-radius: 6px;
+  font-size: 14px;
+  line-height: 1.45;
+}
+.contents-link small {
+  min-width: 15px;
+  font-variant-numeric: tabular-nums;
+  opacity: 0.8;
+}
+.contents-link svg {
+  flex: none;
+  align-self: center;
+}
+.contents-link span {
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+  overflow-wrap: anywhere;
+}
+.contents-link:hover {
+  background: var(--surface-quiet);
+}
+.contents-link[aria-current] {
+  color: var(--accent);
+  font-weight: 600;
+}
+.sidebar-bottom {
+  padding: 12px 22px;
+}
+
+/* The reader spans both rows. Only the assistant reserves space for replies. */
+.app .work-area {
+  display: grid;
+  padding: 0;
+  grid-template-columns: minmax(0, 2fr) minmax(320px, 1fr);
+  grid-template-rows: minmax(0, 1fr) auto;
+  gap: 0;
+}
+.app.panel-hidden .work-area {
+  grid-template-columns: minmax(0, 1fr);
+}
+.app .reading-workspace {
+  grid-area: 1 / 1 / -1 / 2;
+  padding: 0 18px 6px;
+}
+.app .reader-file strong {
+  font-size: 14px;
+}
+.note-reader {
+  overflow: auto;
+  overflow-wrap: anywhere;
+  line-height: 1.75;
+  font-size: 17px;
+  padding: 22px clamp(4px, 3vw, 64px);
+}
+.note-reader > div:first-child {
+  display: flex;
+  justify-content: space-between;
+}
+.note-reader pre {
+  overflow-x: auto;
+}
+.app .work-area .assistant-panel:not(.floating, .agent-expanded) {
+  grid-area: 1 / 2;
+  position: relative;
+  inset: auto;
+  width: 100%;
+  max-width: none;
+  margin: 0;
+  height: auto;
+  max-height: none;
+  min-height: 0;
+  align-self: stretch;
+  border: 0;
+  border-left: 1px solid var(--line);
+  border-radius: 0;
+  box-shadow: none;
+}
+.app .work-area .assistant-panel.floating {
+  z-index: 55;
+  max-width: calc(100vw - 16px);
+}
+.app .margin-title strong {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+.app .margin-header {
+  padding: 14px 16px 14px 21px;
+}
+.app .chat-scroll {
+  flex: 1;
+  min-height: 0;
+  max-height: none;
+}
+.app .chat-welcome {
+  align-items: stretch;
+  padding: 24px 4px;
+  gap: 4px;
+}
+.app .chat-welcome h2 {
+  font-size: 21px;
+  font-weight: 600;
+}
+.app .chat-welcome p {
+  font-size: 14px;
+  overflow-wrap: anywhere;
+  margin-bottom: 18px;
+}
+.app .chat-welcome button {
+  display: flex;
+  justify-content: space-between;
+  text-align: left;
+  align-items: center;
+  gap: 10px;
+  padding: 12px 0;
+  border-top: 1px solid var(--line);
+  color: var(--accent);
+  font-size: 14px;
+}
+.app .chat-welcome button:hover {
+  text-decoration: underline;
+}
+.app .message.user {
+  width: fit-content;
+  max-width: 92%;
+  margin-left: auto;
+  border-radius: 10px;
+  font-weight: 400;
+  background: var(--surface-quiet);
+  padding: 10px 14px;
+}
+.app .workspace-chat {
+  grid-area: 2 / 2;
+  width: 100%;
+  max-width: none;
+  margin: 0;
+  background: var(--surface);
+  border-left: 1px solid var(--line);
+  padding: 10px 16px 16px;
+  min-width: 0;
+}
+.app .workspace-chat .composer {
+  padding: 10px;
+  border: 1px solid var(--line);
+  background: var(--surface);
+  border-radius: 14px;
+  box-shadow: 0 3px 12px #25342709;
+}
+.app .workspace-chat .composer:focus-within {
+  border-color: var(--accent-line);
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--accent) 23%, transparent);
+}
+.app .workspace-chat .composer-input-row {
+  padding: 0 2px;
+  min-height: 40px;
+  border: 0;
+  box-shadow: none;
+}
+.app .workspace-chat .composer-input-row > textarea {
+  outline: 0;
+}
+.app .workspace-chat .composer > div.composer-layout {
+  gap: 4px;
+  padding: 0;
+}
+.app .workspace-chat .composer-model {
+  max-width: 100%;
+  margin: 0 4px;
+  line-height: 18px;
+}
+.app .workspace-chat .composer-tools {
+  flex: 1 0 100%;
+}
+.app .workspace-chat .answer-mode {
+  margin-left: auto;
+}
+.app .chat-suggestions .prompt-cards {
+  grid-template-columns: 1fr;
+}
+@media (max-width: 1360px) and (min-width: 701px) {
+  .app .workspace-tabs button {
+    padding: 8px;
+  }
+  .app .workspace-tabs button > span {
+    display: none;
+  }
+  .app .workspace-header {
+    gap: 10px;
+    padding-inline: 14px;
+  }
+  .app .breadcrumbs {
+    flex-basis: 182px;
+  }
+}
+@media (max-width: 1100px) {
+  .app .reading-workspace {
+    padding-inline: 10px;
+  }
+  .app .workspace-chat {
+    padding-inline: 10px;
+  }
+  .app .work-area.comparing .readers-grid {
+    display: flex;
+    flex-direction: column;
+    overflow: auto;
+  }
+  .app .comparing .reader {
+    min-height: 70dvh;
+  }
+}
+@media (max-width: 960px) {
+  .app .sidebar {
+    width: min(300px, 88vw);
+  }
+}
+@media (max-width: 700px) {
+  .app .workspace-header {
+    grid-template-rows: 44px 44px 42px;
+    height: auto;
+    gap: 0 4px;
+    padding: 0 10px;
+  }
+  .app .workspace-search {
+    grid-area: 2 / 1 / 3 / -1;
+    max-width: none;
+  }
+  .app .workspace-tabs {
+    grid-row: 3;
+    gap: 0;
+  }
+  .app .workspace-tabs button {
+    font-size: 12px;
+    padding: 2px;
+  }
+  .app .work-area {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .app .work-area .assistant-panel:not(.floating, .agent-expanded),
+  .app .workspace-chat {
+    grid-column: 1;
+    border-left: none;
+  }
+  .app .work-area .assistant-panel:not(.floating, .agent-expanded) {
+    z-index: 21;
+  }
+  .app .workspace-chat {
+    padding-bottom: max(10px, env(safe-area-inset-bottom));
+  }
+  .app .reader-file strong {
+    font-size: 12px;
+  }
+}

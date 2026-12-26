@@ -49,16 +49,16 @@ test("paper workspace gives space to the document and passage questions stay in 
   const assistant = page.getByRole("complementary", {
     name: "Notebook assistant",
   });
-  await expect(assistant).toBeHidden();
+  await expect(assistant).toBeVisible();
   await expect(page.locator("body")).toHaveCSS(
     "background-color",
-    "rgb(245, 243, 237)",
+    "rgb(255, 255, 255)",
   );
   await expect(
     page.getByRole("toolbar", { name: "Annotation tools" }),
   ).toBeHidden();
   const dock = await page.locator(".workspace-chat").boundingBox();
-  expect(dock!.height).toBeLessThan(130);
+  expect(dock!.height).toBeLessThan(165);
   const stage = await page.locator(".reader-stage").boundingBox();
   expect(stage!.height).toBeGreaterThan(720);
   await openReaderTools(page);
@@ -72,7 +72,7 @@ test("paper workspace gives space to the document and passage questions stay in 
   await expect(
     page.getByRole("toolbar", { name: "Annotation tools" }),
   ).toBeHidden();
-  await page.getByRole("button", { name: "Open chat", exact: true }).click();
+  await page.getByRole("button", { name: "Chat", exact: true }).click();
   await expect(assistant).toBeVisible();
   const idleChat = await assistant.boundingBox();
   const idleReader = await page.locator(".reader").boundingBox();
@@ -101,7 +101,7 @@ test("paper workspace gives space to the document and passage questions stay in 
   expect(Math.abs(answerReader!.width - idleReader!.width)).toBeLessThan(2);
   expect(firstCard!.height).toBeGreaterThan(600);
   expect(firstCard!.y).toBeLessThan(100);
-  expect(firstCard!.x + firstCard!.width).toBeLessThanOrEqual(1416);
+  expect(firstCard!.x + firstCard!.width).toBeLessThanOrEqual(1440);
   expect(requests).toHaveLength(1);
   expect(requests[0].answerMode).toBe("deep");
   expect(requests[0].question).toContain("Why does this matter?");
@@ -198,7 +198,7 @@ test("paper workspace gives space to the document and passage questions stay in 
   await expect(page.locator(".passage-note-inline-preview")).toHaveCount(0);
   const nextCard = await assistant.boundingBox();
   expect(Math.abs(nextCard!.width - idleChat!.width)).toBeLessThan(2);
-  expect(nextCard!.x + nextCard!.width).toBeLessThanOrEqual(1416);
+  expect(nextCard!.x + nextCard!.width).toBeLessThanOrEqual(1440);
   await page.screenshot({ path: "test-results/passage-chat-history.png" });
   await move.focus();
   await move.press("ArrowLeft");
@@ -211,7 +211,7 @@ test("paper workspace gives space to the document and passage questions stay in 
     .click();
   await page.reload();
   await expect(assistant).toBeHidden();
-  await page.getByRole("button", { name: "Open chat", exact: true }).click();
+  await page.getByRole("button", { name: "Chat", exact: true }).click();
   await expect(page.locator(".chat-welcome")).toBeVisible();
   await expect(
     page.locator('[data-page="2"] .passage-note-marker'),
@@ -390,7 +390,7 @@ test("book-view passage answers stay beside the reader on medium screens", async
   expect(box!.width).toBeGreaterThanOrEqual(280);
   expect(box!.width).toBeLessThan(500);
   expect(box!.x).toBeGreaterThanOrEqual(reader!.x + reader!.width - 1);
-  expect(box!.height).toBeGreaterThanOrEqual(reader!.height * 0.9);
+  expect(box!.height + dock!.height).toBeGreaterThanOrEqual(reader!.height);
   expect(box!.x + box!.width).toBeLessThanOrEqual(960);
   expect(box!.y + box!.height).toBeLessThanOrEqual(dock!.y);
   await page.screenshot({
@@ -426,7 +426,7 @@ test("book-view passage answers stay beside the reader on medium screens", async
   });
 });
 
-test("bottom chat stays separate from selected-passage chats in Book view", async ({
+test("sidebar chat stays separate from selected-passage chats in Book view", async ({
   page,
 }) => {
   const requests: any[] = [];
@@ -467,10 +467,11 @@ test("bottom chat stays separate from selected-passage chats in Book view", asyn
   await expect(
     page.locator('[data-page="1"] .textLayer span').first(),
   ).toBeVisible();
+  await page.getByRole("button", { name: "Close assistant" }).click();
   const pageWidthBeforeChat = (await page
     .locator('.document-page[data-page="1"]')
     .boundingBox())!.width;
-  await page.getByRole("button", { name: "Open chat", exact: true }).click();
+  await page.getByRole("button", { name: "Chat", exact: true }).click();
   const assistant = page.getByRole("complementary", {
     name: "Notebook assistant",
   });
@@ -531,8 +532,10 @@ test("bottom chat stays separate from selected-passage chats in Book view", asyn
   expect(requests[1].history).toEqual([]);
   await page.screenshot({ path: "test-results/book-passage-chat.png" });
 
-  await page.getByRole("button", { name: "Close chat", exact: true }).click();
-  await page.getByRole("button", { name: "Open chat", exact: true }).click();
+  await page
+    .getByRole("button", { name: "Close assistant", exact: true })
+    .click();
+  await page.getByRole("button", { name: "Chat", exact: true }).click();
   await expect(assistant.locator(".margin-title")).toHaveText("Conversation");
   await expect(assistant.locator(".message.assistant")).toContainText(
     "connects ideas across the source",
@@ -628,6 +631,7 @@ test("paper and dark reading views stay compact on desktop and mobile", async ({
   await page.getByRole("button", { name: "Light", exact: true }).click();
   await page.getByRole("button", { name: "Close dialog", exact: true }).click();
   await page.setViewportSize({ width: 440, height: 786 });
+  await page.getByRole("button", { name: "Close assistant" }).click();
   const selection = await selectPassage(page);
   await selection.getByRole("button", { name: "Ask AI", exact: true }).click();
   const passageQuestion = selection.getByRole("textbox", {
@@ -663,10 +667,9 @@ test("paper and dark reading views stay compact on desktop and mobile", async ({
       () => document.documentElement.scrollWidth <= innerWidth,
     ),
   ).toBe(true);
-  const dock = await page.locator(".workspace-chat").boundingBox();
-  expect(dock!.height).toBeLessThan(130);
+  await expect(page.locator(".workspace-chat")).toBeHidden();
   const stage = await page.locator(".reader-stage").boundingBox();
-  // The labeled two-row mobile navigation remains visible while the reader
+  // The mobile navigation remains visible while the reader
   // retains at least 65% of the viewport below the toolbar.
   expect(stage!.height).toBeGreaterThan(786 * 0.65);
   await expect(

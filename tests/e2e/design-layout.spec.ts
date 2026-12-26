@@ -60,11 +60,13 @@ test("responsive navigation keeps notebook identity and tools reachable", async 
         });
       await page.getByRole("button", { name: "Close assistant" }).click();
     }
+    await page.getByRole("button", { name: "Chat", exact: true }).click();
     const detail = page.getByRole("group", { name: "Answer detail" });
     const deep = detail.getByRole("button", { name: "Deep" });
     await deep.click();
     await expect(deep).toHaveAttribute("aria-pressed", "true");
     await detail.getByRole("button", { name: "Quick" }).click();
+    await page.getByRole("button", { name: "Close assistant" }).click();
   }
   await page.emulateMedia({ reducedMotion: "reduce" });
   await page.getByRole("button", { name: "Notes", exact: true }).click();

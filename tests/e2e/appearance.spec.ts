@@ -76,7 +76,7 @@ test("clean workspace, persistent sidebar, theme and saved model attribution", a
   ).toBeVisible();
   await waitForCover(page);
   await page.screenshot({
-    path: "test-results/workspace-light.png",
+    path: "test-results/workspace-white.png",
     fullPage: true,
   });
   await expect(page.locator(".local-card, .model-chip, .profile")).toHaveCount(
@@ -160,6 +160,13 @@ test("clean workspace, persistent sidebar, theme and saved model attribution", a
   await page.getByRole("button", { name: "Settings", exact: true }).click();
   await page.getByRole("button", { name: "Light", exact: true }).click();
   await page.getByRole("button", { name: "Close dialog", exact: true }).click();
+  await expect(sidebar).toHaveCSS("background-color", "rgb(32, 51, 41)");
+  await page.screenshot({ path: "test-results/workspace-light.png" });
+  await page.getByRole("button", { name: "Settings", exact: true }).click();
+  await page.getByRole("button", { name: "White", exact: true }).click();
+  await page.reload();
+  await expect(sidebar).toHaveCSS("background-color", "rgb(255, 255, 255)");
+  await expect(page.locator("html")).toHaveAttribute("data-theme", "white");
   expect(saves).toBe(1); // Appearance changes never save provider credentials.
 });
 
@@ -169,7 +176,7 @@ test("system theme follows the OS and mobile sidebar closes accessibly", async (
   await page.setViewportSize({ width: 390, height: 844 });
   await page.emulateMedia({ colorScheme: "dark" });
   await page.goto("/app");
-  await expect(page.locator("html")).toHaveAttribute("data-theme", "dark");
+  await expect(page.locator("html")).toHaveAttribute("data-theme", "white");
   const sidebar = page.getByRole("complementary", { name: "Notebook sidebar" });
   await expect(sidebar).toBeHidden();
   await page.getByRole("button", { name: "Open sidebar", exact: true }).click();

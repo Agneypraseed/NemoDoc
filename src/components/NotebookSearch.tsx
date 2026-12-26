@@ -5,23 +5,27 @@ import { Modal } from "./Modal";
 import type { Citation, Source } from "../types";
 import type { SearchNote } from "../lib/search-notes";
 export function NotebookSearch({
+  initialQuery,
   sources,
   notes,
   onCitation,
   onNote,
   onClose,
 }: {
+  initialQuery: string;
   sources: Source[];
   notes: SearchNote[];
   onCitation: (c: Citation) => void;
   onNote: (note: SearchNote) => void;
   onClose: () => void;
 }) {
-  const [query, setQuery] = useState(""),
+  const [query, setQuery] = useState(initialQuery),
     [busy, setBusy] = useState(false),
     [error, setError] = useState(""),
     [result, setResult] = useState<{ citations: Citation[]; mode: string }>();
-  const [scope, setScope] = useState<"sources" | "notes">("sources");
+  const [scope, setScope] = useState<"sources" | "notes">(
+    !sources.length && notes.length ? "notes" : "sources",
+  );
   const [noteResult, setNoteResult] = useState<{
     results: SearchNote[];
     mode: string;
@@ -65,6 +69,10 @@ export function NotebookSearch({
       if (!controller.signal.aborted) setBusy(false);
     }
   };
+  useEffect(() => {
+    if (initialQuery && (scope === "notes" ? notes.length : sources.length))
+      void search();
+  }, []);
   return (
     <Modal
       title={scope === "sources" ? "Search your sources" : "Search your notes"}
@@ -98,6 +106,7 @@ export function NotebookSearch({
         }}
       >
         <input
+          data-modal-autofocus
           aria-label="Search notebook ideas"
           placeholder={
             scope === "notes"

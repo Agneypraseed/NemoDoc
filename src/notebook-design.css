@@ -1,5 +1,4 @@
-/* Notebook materials: forest chrome, copper actions, and paper for reading.
-   Shared controls keep their layout and behavior; this layer owns the palette. */
+/* Shared controls inherit their colors from the selected notebook palette. */
 :root {
   --ink: #282e29;
   --text: #454e46;
@@ -14,6 +13,23 @@
   --accent-soft: #f3e7dc;
   --accent-line: #c28e6b;
   --glass: #f5f3ed;
+}
+:root[data-theme="white"] {
+  --ink: #14151a;
+  --text: #31394c;
+  --muted: #626c80;
+  --background: #fff;
+  --canvas: #f8fafc;
+  --surface: #fff;
+  --surface-quiet: #f7f9fc;
+  --surface-muted: #edf1f7;
+  --line: #dce2ed;
+  --accent: #1558df;
+  --accent-soft: #eff6ff;
+  --accent-line: #a9c5ff;
+  --sage-dark: var(--accent);
+  --sage-soft: var(--accent-soft);
+  --glass: var(--surface);
 }
 :root[data-theme="dark"] {
   --ink: #f2f0e7;
@@ -36,6 +52,14 @@
   gap: 10px;
 }
 .app .sidebar {
+  color: var(--ink);
+  background: var(--surface);
+  border-color: var(--line);
+  border-radius: 12px;
+  backdrop-filter: none;
+  box-shadow: none;
+}
+:where(:root:not([data-theme="white"])) .app .sidebar {
   --ink: #f2f0e7;
   --text: #d1d7cb;
   --muted: #adb8aa;
@@ -46,12 +70,8 @@
   --accent: #edbd98;
   --accent-soft: #37493a;
   --accent-line: #b18c6b;
-  color: var(--ink);
   background: #203329;
   border-color: #304638;
-  border-radius: 12px;
-  backdrop-filter: none;
-  box-shadow: none;
 }
 .app .sidebar .brand-mark {
   background: transparent;
@@ -70,7 +90,7 @@
   background: transparent;
   backdrop-filter: none;
 }
-.app .notebook-title h1 {
+:where(:root:not([data-theme="white"])) .app .notebook-title h1 {
   font-family: Georgia, "Times New Roman", serif;
   font-weight: 400;
   letter-spacing: -0.45px;
@@ -89,7 +109,7 @@
 .app .work-area .assistant-panel:not(.floating) {
   border-radius: 12px;
 }
-.app .margin-header strong {
+:where(:root:not([data-theme="white"])) .app .margin-header strong {
   font-family: Georgia, "Times New Roman", serif;
   font-size: 20px;
   font-weight: 400;
@@ -365,6 +385,10 @@
   }
 }
 @media (prefers-contrast: more) {
+  :root[data-theme="white"] {
+    --muted: #384354;
+    --line: #707b8b;
+  }
   :root {
     --muted: #454d47;
     --line: #7c857d;

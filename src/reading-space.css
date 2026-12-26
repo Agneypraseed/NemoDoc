@@ -668,26 +668,6 @@ body,
 .workspace-chat .composer-input-row > textarea::placeholder {
   color: var(--muted);
 }
-.workspace-chat .composer .composer-chat-toggle {
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  gap: 0;
-  width: 36px;
-  height: 36px;
-  flex-shrink: 0;
-  padding: 0;
-  border: 1px solid var(--accent-line);
-  border-radius: 999px;
-  color: var(--accent);
-  background: transparent;
-  font-size: 12px;
-}
-.workspace-chat .composer .composer-chat-toggle[aria-expanded="true"] {
-  color: var(--accent);
-  border-color: var(--accent-line);
-  background: var(--surface-quiet);
-}
 .workspace-chat .composer > div.composer-layout {
   display: flex;
   align-items: center;
@@ -1133,11 +1113,6 @@ body,
   .workspace-chat .answer-mode button {
     padding: 4px 7px;
     font-size: 11px;
-  }
-  .workspace-chat .composer .composer-chat-toggle {
-    height: 36px;
-    width: 36px;
-    padding: 0;
   }
   .workspace-chat .composer-input-row .send-button {
     width: 36px;
