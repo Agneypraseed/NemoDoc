@@ -53,12 +53,54 @@ export const storage = {
         | "pages"
         | "ocr"
         | "suggestedQuestions"
+        | "sectionQuestions"
+        | "sectionSummaries"
       >
     >,
   ) {
     const tx = (await getDatabase()).transaction("sources", "readwrite");
     const current = (await tx.store.get(id)) as Source | undefined;
     if (current) await tx.store.put({ ...current, ...patch });
+    await tx.done;
+  },
+  async saveSectionQuestions(
+    id: string,
+    start: number,
+    pages: string[],
+    questions: string[],
+  ) {
+    const tx = (await getDatabase()).transaction("sources", "readwrite");
+    const source = (await tx.store.get(id)) as Source | undefined;
+    // Merge into the latest record, even when another tab has saved a different section.
+    if (
+      !source ||
+      pages.some((page, i) => page !== source.pages[start - 1 + i])
+    )
+      throw new Error("The document changed before the questions were saved.");
+    const key = `${start}-${start + pages.length - 1}`;
+    await tx.store.put({
+      ...source,
+      sectionQuestions: { ...source.sectionQuestions, [key]: questions },
+    });
+    await tx.done;
+  },
+  async saveSectionSummaries(
+    id: string,
+    pages: string[],
+    summaries: Record<string, string>,
+  ) {
+    const tx = (await getDatabase()).transaction("sources", "readwrite");
+    const source = (await tx.store.get(id)) as Source | undefined;
+    if (
+      !source ||
+      pages.length !== source.pages.length ||
+      pages.some((text, index) => source.pages[index] !== text)
+    )
+      throw new Error("The document changed before the summaries were saved.");
+    await tx.store.put({
+      ...source,
+      sectionSummaries: { ...source.sectionSummaries, ...summaries },
+    });
     await tx.done;
   },
   async artifact(value: StudyArtifact) {

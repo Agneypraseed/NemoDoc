@@ -6,7 +6,11 @@ import { modelChoices, modelText } from "./model-transport.ts";
 import type { SemanticRetriever } from "./semantic.ts";
 import { chatOptions, providerKind } from "./providers.ts";
 import { retrieve } from "./retrieval.ts";
-import { generateSuggestions } from "./suggestions.ts";
+import {
+  generateFlashcard,
+  generateSectionSummaries,
+  generateSuggestions,
+} from "./suggestions.ts";
 import {
   DEFAULT_CONVERSATION_PROMPTS,
   MAX_CONVERSATION_PROMPT_LENGTH,
@@ -31,6 +35,41 @@ export const sourcesSchema = z
   )
   .min(1)
   .max(MAX_REQUEST_SOURCES);
+const readablePdf = sourcesSchema
+  .length(1)
+  .refine(
+    ([source]) =>
+      /\.pdf$/i.test(source?.name ?? "") &&
+      source.pages.some((text) => text.trim()),
+  );
+const pageNumber = z.number().int().min(1).max(MAX_SOURCE_PAGES);
+const summaryRequest = z
+  .object({
+    sources: readablePdf,
+    sections: z
+      .array(
+        z.object({
+          title: z.string().trim().min(1).max(500),
+          start: pageNumber,
+          end: pageNumber,
+        }),
+      )
+      .min(1)
+      .max(4),
+  })
+  .refine(({ sources: [source], sections }) => {
+    if (!source || sections.length > 4) return false;
+    const ranges = new Set(sections.map(({ start, end }) => `${start}-${end}`));
+    return (
+      ranges.size === sections.length &&
+      sections.every(
+        ({ start, end }) =>
+          start <= end &&
+          end <= source.pages.length &&
+          source.pages.slice(start - 1, end).some((text) => text.trim()),
+      )
+    );
+  });
 const vision = z.object({
   image: z
     .string()
@@ -125,16 +164,28 @@ export function registerFeatures(
         clearTimeout(timeout);
       }
     });
+  jsonRoute("/api/flashcard", async (body, signal) => {
+    const { quote } = z
+      .object({ quote: z.string().trim().min(1).max(12000) })
+      .parse(body);
+    return generateFlashcard(quote, store.value, fetcher, signal);
+  });
+  jsonRoute("/api/section-summaries", async (body, signal) => {
+    const { sources, sections } = summaryRequest.parse(body);
+    return generateSectionSummaries(
+      sources[0],
+      sections,
+      store.value,
+      retriever,
+      fetcher,
+      signal,
+    );
+  });
   jsonRoute("/api/suggestions", async (body, signal) => {
-    const { sources } = z
+    const { sources, startPage } = z
       .object({
-        sources: sourcesSchema
-          .length(1)
-          .refine(
-            ([source]) =>
-              /\.pdf$/i.test(source?.name ?? "") &&
-              source.pages.some((text) => text.trim()),
-          ),
+        startPage: pageNumber.optional(),
+        sources: readablePdf,
       })
       .parse(body);
     return generateSuggestions(
@@ -143,6 +194,7 @@ export function registerFeatures(
       retriever,
       fetcher,
       signal,
+      startPage,
     );
   });
   jsonRoute("/api/search", async (body, signal) => {

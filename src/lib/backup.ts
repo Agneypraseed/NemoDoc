@@ -105,6 +105,18 @@ const manifest = z.object({
         kind: z.enum(["pdf", "pptx"]),
         pages: z.array(z.string()).max(500),
         suggestedQuestions: pdfQuestionsSchema.optional(),
+        sectionSummaries: z
+          .record(
+            z.string().regex(/^[1-9]\d{0,2}-[1-9]\d{0,2}$/),
+            z.string().trim().min(1).max(320),
+          )
+          .optional(),
+        sectionQuestions: z
+          .record(
+            z.string().regex(/^[1-9]\d{0,2}-[1-9]\d{0,2}$/),
+            pdfQuestionsSchema,
+          )
+          .optional(),
         size: z.number(),
         createdAt: z.number(),
         path: z.string().regex(/^sources\/\d+\.(pdf|pptx)$/),

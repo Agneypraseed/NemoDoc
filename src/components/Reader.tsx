@@ -26,12 +26,21 @@ import {
   Lightbulb,
   BookText,
   ArrowUp,
+  CircleHelp,
+  Layers,
+  List,
+  Sigma,
 } from "lucide-react";
 import { AnswerModeControl, type AnswerMode } from "./AnswerMode";
 import { pdfjs, pdfOptions } from "../lib/documents";
 import { download } from "../lib/storage";
 import { DocumentContents } from "./DocumentContents";
-import { ReaderNavigation, useDocumentOutline } from "./ReaderNavigation";
+import type { SummaryOptions } from "../lib/use-section-summaries";
+import {
+  ReaderNavigation,
+  useDocumentOutline,
+  type DocumentOutline,
+} from "./ReaderNavigation";
 import { AnnotationOverlay } from "./AnnotationOverlay";
 import { exportAnnotatedPdf } from "../lib/pdf-export";
 import { evidenceRects, mergeRectsByLine } from "../lib/evidence";
@@ -57,6 +66,9 @@ interface Selection {
 interface Props {
   contentsHost?: HTMLElement | null;
   onContentsSelect?: () => void;
+  summaryOptions?: SummaryOptions;
+  onOutline?: (sourceId: string, outline: DocumentOutline) => void;
+  onFlashcard?: (quote: string, page: number) => void;
   source?: Source;
   annotations: Annotation[];
   page: number;
@@ -92,6 +104,22 @@ interface Props {
   onVisual?: (page: number, image: string) => void;
   keyboardEnabled?: boolean;
 }
+
+const passagePrompts = [
+  [
+    "Explain simply",
+    "Explain this passage in plain language for a beginner.",
+    Lightbulb,
+  ],
+  ["Give an example", "Explain this passage with a simple example.", BookOpen],
+  [
+    "Explain the math",
+    "Explain the math in this passage step by step. Define each symbol and explain how the equations work.",
+    Sigma,
+  ],
+  ["Why is this here?", "Why is this important in this document?", CircleHelp],
+  ["Summarize", "Summarize this passage in one sentence.", List],
+] as const;
 
 function PdfPage({
   doc,
@@ -191,6 +219,9 @@ function PdfPage({
 export function Reader({
   contentsHost,
   onContentsSelect,
+  summaryOptions,
+  onOutline,
+  onFlashcard,
   source,
   annotations,
   page,
@@ -219,9 +250,17 @@ export function Reader({
 }: Props) {
   const [mode, setMode] = useState<ViewMode>("vertical"),
     [zoom, setZoom] = useState(100),
-    [doc, setDoc] = useState<pdfjs.PDFDocumentProxy>(),
+    [loaded, setLoaded] = useState<{
+      id: string;
+      doc: pdfjs.PDFDocumentProxy;
+    }>(),
     [error, setError] = useState("");
-  const outline = useDocumentOutline(doc);
+  const doc = loaded && loaded.id === source?.id ? loaded.doc : undefined;
+  const [outlinedDoc, setOutlinedDoc] = useState<pdfjs.PDFDocumentProxy>();
+  const outline = useDocumentOutline(doc, (items) => {
+    setOutlinedDoc(doc);
+    if (loaded) onOutline?.(loaded.id, items);
+  });
   const [selection, setSelection] = useState<Selection>(),
     [color, setColor] = useState<HighlightColor>("yellow");
   const [selectionQuestion, setSelectionQuestion] = useState("");
@@ -377,7 +416,7 @@ export function Reader({
   useEffect(() => {
     currentPage.current = page;
     setPageInput(String(page));
-  }, [page]);
+  }, [page, source?.id]);
   useLayoutEffect(() => () => flushReadingState(), [source?.id]);
   useEffect(() => {
     const onHidden = () => {
@@ -429,7 +468,7 @@ export function Reader({
   }, []);
   useEffect(() => {
     initializedSource.current = source?.id;
-    setDoc(undefined);
+    setLoaded(undefined);
     setError("");
     setSelection(undefined);
     setQuery("");
@@ -463,7 +502,7 @@ export function Reader({
             ));
           if (disposed) return;
           setPageAspects(dimensions);
-          setDoc(pdf);
+          setLoaded({ id: source.id, doc: pdf });
           if (!source.pageAspects && sourceRef.current?.id === source.id)
             updateRef.current?.(source.id, { pageAspects: dimensions });
         }
@@ -623,6 +662,10 @@ export function Reader({
     if (!rects.length) return;
     const bounds = range.getBoundingClientRect();
     const toolbarWidth = Math.min(450, innerWidth - 24);
+    const toolbarHeight = Math.min(230, innerHeight * 0.45);
+    const above =
+      bounds.top > toolbarHeight + 20 ||
+      bounds.top > innerHeight - bounds.bottom;
     setAskingSelection(false);
     setSelectionQuestion("");
     setSelection({
@@ -636,8 +679,10 @@ export function Reader({
           bounds.left + bounds.width / 2,
         ),
       ),
-      y: bounds.top > 180 ? bounds.top - 10 : bounds.bottom + 10,
-      placement: bounds.top > 180 ? "above" : "below",
+      y: above
+        ? Math.max(toolbarHeight + 10, bounds.top - 10)
+        : Math.min(innerHeight - toolbarHeight - 10, bounds.bottom + 10),
+      placement: above ? "above" : "below",
       anchorY: bounds.top,
     });
   };
@@ -768,11 +813,14 @@ export function Reader({
     <section className="reader" ref={sizeRef} aria-label="Document reader">
       {contentsHost &&
         source &&
+        summaryOptions &&
         createPortal(
           <DocumentContents
             key={source.id}
             source={source}
             outline={outline}
+            ready={!!doc && doc === outlinedDoc}
+            summaryOptions={summaryOptions}
             page={Number(pageInput)}
             navigate={(number) => {
               navigate(number);
@@ -1559,30 +1607,31 @@ export function Reader({
                   </button>
                 </div>
                 <div className="passage-prompts">
-                  <button
-                    type="button"
-                    onClick={() =>
-                      askPassage("Why is this important in this document?")
-                    }
-                  >
-                    Why is this here?
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() =>
-                      askPassage("Explain this passage with a simple example.")
-                    }
-                  >
-                    Give an example
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() =>
-                      askPassage("Summarize this passage in one sentence.")
-                    }
-                  >
-                    Summarize
-                  </button>
+                  {passagePrompts.map(([label, question, Icon]) => (
+                    <button
+                      key={label}
+                      type="button"
+                      disabled={askingBusy}
+                      onClick={() => askPassage(question)}
+                    >
+                      <Icon size={14} />
+                      {label}
+                    </button>
+                  ))}
+                  {onFlashcard && (
+                    <button
+                      type="button"
+                      disabled={askingBusy}
+                      onClick={() => {
+                        onFlashcard(selection.quote, selection.page);
+                        setSelection(undefined);
+                        window.getSelection()?.removeAllRanges();
+                      }}
+                    >
+                      <Layers size={14} />
+                      Generate flashcard
+                    </button>
+                  )}
                 </div>
               </form>
             )}

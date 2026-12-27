@@ -188,3 +188,125 @@ test("a scan waits for OCR and sends the newly recognized text", async ({
   await expect(page.locator(".chat-welcome")).toContainText(questions[0]);
   expect(calls).toEqual([[text]]);
 });
+
+async function chapters() {
+  const file = await PDFDocument.create();
+  for (const text of [
+    "Chapter 1: Marshes",
+    "Tidal marshes protect the coast.",
+    "Chapter 2: Forests",
+    "Oak trees provide shade.",
+  ])
+    file.addPage().drawText(text, { x: 40, y: 680, size: 12 });
+  return {
+    name: "Habitats.pdf",
+    mimeType: "application/pdf",
+    buffer: Buffer.from(await file.save()),
+  };
+}
+
+test("the section tab follows scrolling, caches each range, and keeps the full PDF questions separate", async ({
+  page,
+}) => {
+  const calls: string[][] = [];
+  const forests = questions.map((question) =>
+    question.replace(/marsh/g, "forest"),
+  );
+  const overview = questions.map((question) =>
+    question.replace(/marsh/g, "habitat"),
+  );
+  await page.route("**/api/suggestions", (route) => {
+    const { sources, startPage } = route.request().postDataJSON();
+    const pages = sources[0].pages;
+    expect(startPage).toBe(
+      pages.length === 4 ? undefined : pages[0].includes("Forests") ? 3 : 1,
+    );
+    calls.push(pages);
+    return route.fulfill({
+      json: {
+        questions:
+          pages.length === 4
+            ? overview
+            : pages[0].includes("Forests")
+              ? forests
+              : questions,
+      },
+    });
+  });
+  await page.getByLabel("Upload sources").setInputFiles(await chapters());
+  await expect(page.locator(".reader-file")).toContainText("Habitats");
+  await expect(page.locator(".chat-welcome")).toContainText(overview[0]);
+  const search = page.getByRole("combobox", { name: "Search notebook" });
+  const scoped = page.getByRole("tab", { name: "This section" });
+  const whole = page.getByRole("tab", { name: "Entire document" });
+  const options = page.getByRole("listbox").getByRole("option");
+  const heading = page.locator(".workspace-section-heading");
+  await search.click();
+  await expect(scoped).toHaveAttribute("aria-selected", "true");
+  await expect(heading).toContainText("Chapter 1");
+  await expect(heading).toContainText("Pages 1–2");
+  await expect(options).toHaveText(questions);
+  expect(calls[1]).toEqual(calls[0].slice(0, 2));
+  await search.press("Tab");
+  await expect(scoped).toBeFocused();
+  await scoped.press("ArrowRight");
+  await expect(whole).toHaveAttribute("aria-selected", "true");
+  await expect(options).toHaveText(overview);
+  await scoped.click();
+  await expect(options).toHaveText(questions);
+  const scrollTo = async (position: number) => {
+    await page
+      .locator(`.document-page[data-page="${position}"]`)
+      .evaluate((element) => element.scrollIntoView({ block: "start" }));
+    await expect(
+      page.getByRole("textbox", { name: "Page number", exact: true }),
+    ).toHaveValue(String(position));
+  };
+  await scrollTo(3);
+  await expect(heading).toContainText("Chapter 2");
+  await expect(options).toHaveText(forests);
+  expect(calls[2]).toEqual(calls[0].slice(2));
+  await scrollTo(2);
+  await expect(heading).toContainText("Chapter 1");
+  await expect(options).toHaveText(questions);
+  await options.nth(1).click();
+  await expect(
+    page.getByRole("textbox", { name: "Ask about your sources" }),
+  ).toHaveValue(questions[1]);
+  await page.reload();
+  await expect(page.locator(".reader-file")).toContainText("Habitats");
+  await search.click();
+  await expect(heading).toContainText("Chapter 1");
+  await expect(options).toHaveText(questions);
+  await scrollTo(3);
+  await expect(options).toHaveText(forests);
+  await whole.click();
+  await expect(options).toHaveText(overview);
+  expect(calls).toHaveLength(3);
+});
+
+test("section errors can be retried without discarding document questions", async ({
+  page,
+}) => {
+  let calls = 0;
+  await page.route("**/api/suggestions", (route) => {
+    calls++;
+    return calls === 2
+      ? route.fulfill({ status: 502, json: { error: "Offline" } })
+      : route.fulfill({ json: { questions } });
+  });
+  await page.getByLabel("Upload sources").setInputFiles(await chapters());
+  await expect(page.locator(".reader-file")).toContainText("Habitats");
+  const search = page.getByRole("combobox", { name: "Search notebook" });
+  await search.click();
+  const retry = page.getByRole("option", {
+    name: "Retry generating section questions",
+  });
+  await expect(retry).toBeVisible();
+  await page.getByRole("tab", { name: "Entire document" }).click();
+  await expect(page.getByRole("option")).toHaveText(questions);
+  await page.getByRole("tab", { name: "This section" }).click();
+  await retry.click();
+  await expect(page.getByRole("option")).toHaveText(questions);
+  expect(calls).toBe(3);
+});

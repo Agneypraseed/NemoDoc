@@ -60,6 +60,7 @@ import {
 import { saveResearchToNotes } from "./lib/research-report";
 import type { WorkflowRun } from "./workspace-types";
 import { usePdfSuggestions } from "./lib/use-pdf-suggestions";
+import { useReadingQuestions } from "./lib/use-reading-questions";
 import { apiJSON } from "./lib/api";
 import { ConnectionSettings } from "./components/ConnectionSettings";
 import { ConversationPromptSettings } from "./components/ConversationPromptSettings";
@@ -349,6 +350,8 @@ export default function App() {
     page: number;
   }>();
   const featureAbort = useRef<AbortController>(null);
+  const [creatingCard, setCreatingCard] = useState(false);
+  const cardAbort = useRef<AbortController>(null);
   const [annotationFilter, setAnnotationFilter] = useState("");
   const [notesView, setNotesView] = useState<
     "answers" | "highlights" | "scratchpad"
@@ -492,12 +495,40 @@ export default function App() {
   );
   const enabledSources = notebookSources.filter((s) => enabled.has(s.id));
   const suggestions = usePdfSuggestions(sources, status.configured, setSources);
+  const autoSummaries = useRef(new Set<string>());
+  const onSummariesSaved = useCallback(
+    (id: string, pages: string[], summaries: Record<string, string>) => {
+      setSources((list) =>
+        list.map((item) =>
+          item.id === id && item.pages === pages
+            ? {
+                ...item,
+                sectionSummaries: { ...item.sectionSummaries, ...summaries },
+              }
+            : item,
+        ),
+      );
+    },
+    [],
+  );
   const pdf =
     source?.kind === "pdf" && enabled.has(source.id) ? source : undefined;
-  const pdfQuestions = pdf?.suggestedQuestions;
-  const questionPrompts = pdfQuestions?.map((question) => [question, question]);
-  const preparingQuestions =
-    !!pdf && status.configured && suggestions.queue.includes(pdf.id);
+  const readingQuestions = useReadingQuestions(
+    readingNote ? undefined : pdf,
+    page,
+    status.configured,
+    panelOpen && suggestionsOpen,
+    suggestions,
+  );
+  const questionPrompts = readingQuestions.chatQuestions?.map((question) => [
+    question,
+    question,
+  ]);
+  const preparingQuestions = readingQuestions.preparing;
+  const generatingMessage = readingQuestions.section
+    ? "Generating questions from this section…"
+    : "Generating questions from this PDF…";
+  useEffect(() => () => cardAbort.current?.abort(), [activeId]);
   const voiceInputAvailable = Boolean(getVoiceRecognitionConstructor());
   useEffect(
     () => () => {
@@ -827,6 +858,56 @@ export default function App() {
     void storage.removeArtifact(id).catch(reportStorageError);
     if (value) notify("Study material deleted", () => saveArtifact(value));
   };
+  const createFlashcard = async (
+    target: Source,
+    quote: string,
+    pageNumber: number,
+  ) => {
+    if (creatingCard) return;
+    const controller = new AbortController();
+    cardAbort.current = controller;
+    setCreatingCard(true);
+    notify("Creating a flashcard from your selection…");
+    try {
+      const card = await apiJSON<{ question: string; answer: string }>(
+        "/api/flashcard",
+        { quote },
+        controller.signal,
+      );
+      if (
+        controller.signal.aborted ||
+        target.notebookId !== activeNotebookRef.current
+      )
+        return;
+      const id = crypto.randomUUID();
+      saveArtifact({
+        id,
+        notebookId: target.notebookId,
+        createdAt: Date.now(),
+        kind: "flashcards",
+        title: card.question.slice(0, 120),
+        content: "",
+        items: [{ ...card, citationIds: [1] }],
+        citations: [
+          {
+            id: 1,
+            sourceId: target.id,
+            sourceName: target.name,
+            page: pageNumber,
+            text: quote,
+          },
+        ],
+      });
+      setFocusedArtifactId(id);
+      setTab("studio");
+      setPanelOpen(true);
+      notify("Flashcard saved in Study Studio");
+    } catch (error) {
+      if (!controller.signal.aborted) notify((error as Error).message);
+    } finally {
+      setCreatingCard(false);
+    }
+  };
   const recognizePage = async (
     target: Source,
     number: number,
@@ -858,6 +939,8 @@ export default function App() {
             ...s,
             pages,
             suggestedQuestions: undefined,
+            sectionQuestions: undefined,
+            sectionSummaries: undefined,
             ocr: { ...s.ocr, [number]: result },
           };
           void storage
@@ -865,6 +948,8 @@ export default function App() {
               pages,
               ocr: updated.ocr,
               suggestedQuestions: undefined,
+              sectionQuestions: undefined,
+              sectionSummaries: undefined,
             })
             .catch(reportStorageError);
           return updated;
@@ -961,6 +1046,8 @@ export default function App() {
           setImporting,
         );
         await storage.source(imported);
+        if (imported.kind === "pdf" && status.configured)
+          autoSummaries.current.add(imported.id);
         setSources((list) => [...list, imported]);
         if (imported.kind === "pdf") suggestions.enqueue(imported.id);
         setEnabled((prev) => new Set([...prev, imported.id]));
@@ -1807,7 +1894,16 @@ export default function App() {
       <Reader
         {...pane}
         contentsHost={kind === "primary" ? contentsHost : null}
+        summaryOptions={{
+          configured: status.configured,
+          auto: !!target && autoSummaries.current.has(target.id),
+          onSaved: onSummariesSaved,
+        }}
         onContentsSelect={revealReader}
+        onOutline={kind === "primary" ? readingQuestions.onOutline : undefined}
+        onFlashcard={(quote, number) => {
+          if (target) void createFlashcard(target, quote, number);
+        }}
         annotations={annotations}
         onAnnotate={addAnnotation}
         onAsk={(quote, page, question, anchorY, rects) => {
@@ -1831,7 +1927,7 @@ export default function App() {
         }}
         answerMode={answerMode}
         onAnswerMode={setAnswerMode}
-        askingBusy={busy}
+        askingBusy={busy || creatingCard}
         passageAnchor={marginAnchor}
         passageNotes={notebook?.passageNotes}
         onOpenPassageNote={openPassageNote}
@@ -1977,7 +2073,8 @@ export default function App() {
           </button>
           {status.configured && (
             <p className="upload-disclosure">
-              PDF text is used by your AI provider to suggest questions.
+              Your AI provider uses PDF text to summarize sections and suggest
+              questions.
             </p>
           )}
           {notebookSources.length > 1 && (
@@ -2153,18 +2250,7 @@ export default function App() {
             disabled={!notebook}
             sources={notebookSources}
             notes={notes}
-            pdfQuestions={pdfQuestions}
-            preparing={preparingQuestions}
-            failed={!!pdf && suggestions.failed.has(pdf.id)}
-            onGenerate={
-              pdf &&
-              !pdfQuestions &&
-              !preparingQuestions &&
-              status.configured &&
-              pdf.pages.some((text) => text.trim())
-                ? () => suggestions.enqueue(pdf.id)
-                : undefined
-            }
+            {...readingQuestions.search}
             questions={generalConversationMessages
               .filter((m) => m.role === "user")
               .map((m) => m.originalPrompt ?? m.content)}
@@ -2530,9 +2616,7 @@ export default function App() {
                             with answers linked to the original pages.
                           </p>
                           {preparingQuestions ? (
-                            <p role="status">
-                              Generating questions from this PDF…
-                            </p>
+                            <p role="status">{generatingMessage}</p>
                           ) : (
                             (
                               questionPrompts?.slice(0, 2) ?? [
@@ -3070,7 +3154,7 @@ export default function App() {
                   </button>
                 </header>
                 {preparingQuestions ? (
-                  <p role="status">Generating questions from this PDF…</p>
+                  <p role="status">{generatingMessage}</p>
                 ) : (
                   <div className="prompt-cards">
                     {(

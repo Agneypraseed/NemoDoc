@@ -44,6 +44,8 @@ export interface Source {
   blob: Blob;
   pages: string[];
   suggestedQuestions?: string[];
+  sectionQuestions?: Record<string, string[]>;
+  sectionSummaries?: Record<string, string>;
   slides?: Slide[];
   pageAspects?: number[];
   size: number;

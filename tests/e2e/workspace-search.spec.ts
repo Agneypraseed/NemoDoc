@@ -32,13 +32,11 @@ test("the contents, reader and conversation share a workspace with keyboard sear
   const right = await chat.boundingBox();
   expect(left!.x + left!.width).toBeLessThanOrEqual(center!.x);
   expect(center!.x + center!.width).toBeLessThanOrEqual(right!.x);
-  await contents.getByRole("button").nth(2).click();
+  const thirdPage = contents.getByRole("button", { name: /^3 / });
+  await thirdPage.click();
   const counter = page.getByRole("textbox", { name: "Page number" });
   await expect(counter).toHaveValue("3");
-  await expect(contents.getByRole("button").nth(2)).toHaveAttribute(
-    "aria-current",
-    "page",
-  );
+  await expect(thirdPage).toHaveAttribute("aria-current", "page");
   const search = page.getByRole("combobox", { name: "Search notebook" });
   await page.keyboard.press("Control+k");
   await expect(search).toBeFocused();

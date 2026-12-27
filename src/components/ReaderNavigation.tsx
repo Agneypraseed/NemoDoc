@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useEffectEvent, useRef, useState } from "react";
 import { Bookmark, List, LayoutGrid } from "lucide-react";
 import { pdfjs } from "../lib/documents";
 import { slideImage } from "../lib/page-image";
@@ -81,19 +81,33 @@ function Thumbnail({
   return <canvas ref={ref} className="page-thumbnail" />;
 }
 
-export function useDocumentOutline(doc?: pdfjs.PDFDocumentProxy) {
-  const [outline, setOutline] = useState<
-    { title: string; page: number; depth: number }[]
-  >([]);
+export type DocumentOutline = { title: string; page: number; depth: number }[];
+
+export function useDocumentOutline(
+  doc?: pdfjs.PDFDocumentProxy,
+  onResolved?: (items: DocumentOutline) => void,
+) {
+  const [outline, setOutline] = useState<DocumentOutline>([]);
+  const report = useEffectEvent(
+    (owner: pdfjs.PDFDocumentProxy, items: DocumentOutline) => {
+      if (doc === owner) onResolved?.(items);
+    },
+  );
   useEffect(() => {
     let alive = true;
     setOutline([]);
     if (!doc) return;
+    const finish = (items: DocumentOutline) => {
+      if (!alive) return;
+      setOutline(items);
+      report(doc, items);
+    };
     void (async () => {
       const items = await doc.getOutline();
-      const result: typeof outline = [];
+      const result: DocumentOutline = [];
       const visit = async (nodes: NonNullable<typeof items>, depth = 0) => {
         for (const node of nodes) {
+          if (!alive) return;
           try {
             const dest =
               typeof node.dest === "string"
@@ -112,8 +126,8 @@ export function useDocumentOutline(doc?: pdfjs.PDFDocumentProxy) {
         }
       };
       if (items) await visit(items);
-      if (alive) setOutline(result);
-    })().catch(() => {});
+      return result;
+    })().then(finish, () => finish([]));
     return () => {
       alive = false;
     };

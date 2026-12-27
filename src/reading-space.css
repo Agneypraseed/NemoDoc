@@ -818,7 +818,7 @@ body,
 .selection-toolbar {
   display: block;
   width: min(450px, calc(100vw - 24px));
-  max-height: 45dvh;
+  max-height: min(45dvh, 230px);
   overflow: auto;
   background: #25221c;
   color: #f6f2ec;
@@ -833,6 +833,7 @@ body,
 }
 .selection-actions {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: 2px;
   justify-content: space-between;
@@ -905,15 +906,28 @@ body,
   padding: 7px;
 }
 .passage-prompts {
-  display: flex;
-  justify-content: space-between;
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
   gap: 4px;
-  padding-top: 4px;
+  padding: 6px 0 2px;
 }
-.selection-toolbar .passage-prompts button {
-  font-size: 11px;
-  color: #bab1a3;
-  padding: 6px 2px;
+.selection-toolbar .passage-prompts button:not(.color-dot) {
+  font-size: 11.5px;
+  line-height: 1.3;
+  color: #eee8df;
+  background: #35312b;
+  padding: 8px 7px;
+  text-align: left;
+}
+.passage-prompts svg {
+  flex: none;
+  color: #c9c1b4;
+}
+.selection-toolbar
+  .passage-prompts
+  button:not(.color-dot):is(:hover, :focus-visible) {
+  background: #4a433a;
+  color: #fff9ed;
 }
 @media (hover: hover) and (pointer: fine) {
   .workspace-tabs button:hover {
@@ -1134,11 +1148,10 @@ body,
   .passage-question-row input {
     font-size: 16px;
   }
+}
+@media (max-width: 470px) {
   .passage-prompts {
-    gap: 3px;
-  }
-  .selection-toolbar .passage-prompts button {
-    font-size: 10px;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
   }
 }
 @media (max-width: 440px) {

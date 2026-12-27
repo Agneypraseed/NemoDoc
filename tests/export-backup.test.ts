@@ -23,6 +23,16 @@ async function fixture() {
     size: blob.size,
     createdAt: 1,
     bookmarks: [2],
+    sectionSummaries: { "1-1": "The opening page introduces the topic." },
+    sectionQuestions: {
+      "1-1": [
+        "What is first?",
+        "Why start here?",
+        "What comes next?",
+        "How does it work?",
+        "Who wrote it?",
+      ],
+    },
     readingState: { page: 2, mode: "book", zoom: 110, fraction: 0.2 },
   };
   const annotation: Annotation = {
@@ -169,6 +179,14 @@ test("complete backup round-trip restores originals, reading preferences, annota
   assert.deepEqual(passage.card, { x: 40, y: 50, width: 420, height: 500 });
   assert.equal(restored.annotations[0].note, annotation.note);
   assert.deepEqual(restored.sources[0].readingState, source.readingState);
+  assert.deepEqual(
+    restored.sources[0].sectionSummaries,
+    source.sectionSummaries,
+  );
+  assert.deepEqual(
+    restored.sources[0].sectionQuestions,
+    source.sectionQuestions,
+  );
   assert.equal(restored.artifacts[0].notebookId, restored.notebooks[0].id);
   assert.equal(
     restored.artifacts[0].citations[0].sourceId,

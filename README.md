@@ -25,6 +25,12 @@ Original notebook documents are stored in the browser. Hosted AI receives the re
 
 When a chat model is connected, importing a readable PDF generates five or six suggested questions in the background. NemoDoc uses its notebook retrieval settings to select excerpts for the chat model. If semantic search is enabled, the embedding provider also receives text passages. The questions are saved with the PDF in your browser. Open search with **Ctrl+K** or **Cmd+K** to see them, generate questions for an older PDF, or retry a failed request. Selecting a question fills a draft for you to review before sending.
 
+For multipage PDFs, switch between **This section** and **Entire document** in search. NemoDoc uses the PDF outline, then numbered headings, then short page ranges if neither is available. While you browse suggestions, pausing in a new section requests questions using only that section’s pages. Returning to a section reuses the saved questions. Changing the extracted text with OCR clears the saved questions for that PDF.
+
+Select text in the reader and choose **Ask** to request a simpler explanation, work through the math, or ask your own question. **Generate flashcard** sends the selected text to the connected model and saves a card with a link to the page in Study Studio.
+
+The **Contents** sidebar uses the PDF outline or detected chapter and section headings. Expand chapters to see their sections and click a heading to jump there. With AI connected, newly opened uploads generate short summaries from the relevant page text and save them in your browser. Use **Summaries** to show, hide, or generate them for an existing PDF.
+
 Use **Agent → Private files** with an installed local Ollama model for sensitive documents. This view processes selected files on your device.
 
 [MIT license](LICENSE)

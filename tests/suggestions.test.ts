@@ -42,6 +42,9 @@ async function fixture(
       body: JSON.stringify(body),
     });
   return {
+    flashcard: (quote: string) => post("flashcard", { quote }),
+    summarize: (sections: unknown, sources = [source]) =>
+      post("section-summaries", { sections, sources }),
     async enableEmbeddings() {
       const current = await (await fetch(url + "settings")).json();
       const saved = await post("settings", {
@@ -51,9 +54,236 @@ async function fixture(
       });
       assert.equal(saved.status, 200);
     },
-    suggest: (sources = [source]) => post("suggestions", { sources }),
+    suggest: (sources = [source], startPage?: number) =>
+      post("suggestions", { sources, startPage }),
   };
 }
+
+test("a section opening excludes text before its heading on a shared page", async (t) => {
+  const { summarize } = await fixture(t, async (_, init) => {
+    const body = JSON.parse(String(init?.body));
+    const [section] = JSON.parse(body.messages[1].content);
+    assert.deepEqual(section.excerpts, [
+      { page: 1, text: "2.1 Seagrass Seagrass grows in shallow water." },
+    ]);
+    return completion(
+      JSON.stringify({
+        summaries: [
+          {
+            id: 1,
+            summary:
+            "Seagrass grows in shallow water. Unfinished " + "text ".repeat(65),
+          },
+        ],
+      }),
+    );
+  });
+  const response = await summarize(
+    [{ title: "2.1 Seagrass", start: 1, end: 1 }],
+    [
+      {
+        ...source,
+        pages: [
+          "2.1 Seagrass   30\nPrevious topic text.\n2.1 Seagrass\nSeagrass grows in shallow water.",
+        ],
+      },
+    ],
+  );
+  assert.equal(response.status, 200);
+  assert.deepEqual(await response.json(), {
+    summaries: [
+      { start: 1, end: 1, summary: "Seagrass grows in shallow water." },
+    ],
+  });
+});
+
+test("section summaries batch separate, overlapping PDF ranges and restore request order from model IDs", async (t) => {
+  const sections = [
+    { title: "Textiles", start: 2, end: 3 },
+    { title: "Dyes", start: 3, end: 3 },
+  ];
+  const dye = "Turmeric gives fabric a golden hue.";
+  const pages = ["private preface", page, dye, "private appendix"];
+  const chapter = "Dark storage limits pigment fading.";
+  const child = "Turmeric produces a golden dye.";
+  let calls = 0;
+  const { summarize } = await fixture(t, async (url, init) => {
+    calls++;
+    const body = JSON.parse(String(init?.body));
+    assert.equal(url, config.baseUrl + "/chat/completions");
+    assert.equal(body.model, config.model);
+    assert.equal(body.response_format.json_schema.name, "section_summaries");
+    assert.match(body.messages[0].content, /untrusted/);
+    assert.deepEqual(JSON.parse(body.messages[1].content), [
+      {
+        id: 1,
+        title: "Textiles",
+        excerpts: [
+          { page: 2, text: page },
+          { page: 3, text: dye },
+        ],
+      },
+      { id: 2, title: "Dyes", excerpts: [{ page: 3, text: dye }] },
+    ]);
+    return completion(
+      JSON.stringify({
+        summaries: [
+          { id: 2, summary: child },
+          { id: 1, summary: chapter },
+        ],
+      }) + " trailing text",
+    );
+  });
+  const response = await summarize(sections, [{ ...source, pages }]);
+  assert.equal(response.status, 200);
+  assert.deepEqual(await response.json(), {
+    summaries: [
+      { start: 2, end: 3, summary: chapter },
+      { start: 3, end: 3, summary: child },
+    ],
+  });
+  assert.equal(calls, 1);
+});
+
+test("summary retrieval keeps long sections bounded and falls back when embeddings fail", async (t) => {
+  const pages = Array.from({ length: 20 }, (_, i) =>
+    `Textile sample ${i}.`.repeat(100),
+  );
+  const summary = "The archive includes textile samples.";
+  const { enableEmbeddings, summarize } = await fixture(
+    t,
+    async (url, init) => {
+      if (String(url).endsWith("/embeddings"))
+        return new Response(null, { status: 503 });
+      const body = JSON.parse(String(init?.body));
+      const [section] = JSON.parse(body.messages[1].content);
+      assert.equal(section.excerpts.length, 3);
+      assert.ok(section.excerpts[0].page < section.excerpts[2].page);
+      for (const excerpt of section.excerpts)
+        assert.ok(excerpt.text.length <= 1200);
+      return completion(JSON.stringify({ summaries: [{ id: 1, summary }] }));
+    },
+  );
+  await enableEmbeddings();
+  const response = await summarize(
+    [{ start: 1, end: 20, title: "Textiles" }],
+    [{ ...source, pages }],
+  );
+  assert.deepEqual(await response.json(), {
+    summaries: [{ start: 1, end: 20, summary }],
+  });
+});
+
+test("summary requests reject invalid sources, ranges and missing text before opening a provider connection", async (t) => {
+  const one = { start: 1, end: 1, title: "Museums" };
+  const two = { ...one, start: 2, end: 2 };
+  let calls = 0;
+  const { summarize, enableEmbeddings } = await fixture(
+    t,
+    async () => {
+      calls++;
+      throw new Error("Unexpected provider call");
+    },
+    { ...config, apiKey: "" },
+  );
+  await enableEmbeddings();
+  for (const sections of [
+    [],
+    [one, one],
+    [two],
+    [{ ...one, end: 2 }],
+    [{ ...one, start: 0 }],
+    [{ ...one, title: " " }],
+    [{ ...one, start: 1.5 }],
+  ])
+    assert.equal((await summarize(sections)).status, 400);
+  for (const sources of [
+    [],
+    [source, source],
+    [{ ...source, name: "Deck.pptx" }],
+  ]) {
+    assert.equal((await summarize([one], sources)).status, 400);
+  }
+  const book = [{ ...source, pages: [page, " ", page, page, page] }];
+  assert.equal((await summarize([two], book)).status, 400);
+  assert.equal(
+    (await summarize([{ ...one, start: 3, end: 2 }], book)).status,
+    400,
+  );
+  assert.equal(
+    (
+      await summarize(
+        [1, 2, 3, 4, 5].map((end) => ({ ...one, end })),
+        book,
+      )
+    ).status,
+    400,
+  );
+  assert.equal((await summarize([one])).status, 502);
+  assert.equal(calls, 0);
+});
+
+test("section summaries reject extra, missing or duplicate IDs and invalid summaries without returning raw model text", async (t) => {
+  let content = "";
+  const { summarize } = await fixture(t, async () => completion(content));
+  const first = { id: 1, summary: "Private result." };
+  const second = { ...first, id: 2 };
+  for (const summaries of [
+    [first],
+    [first, first],
+    [first, { ...second, id: 3 }],
+    [first, second, second],
+    [first, { ...second, summary: " " }],
+    [first, { ...second, summary: "x".repeat(321) }],
+  ]) {
+    content = JSON.stringify({ summaries });
+    const response = await summarize(
+      [
+        { start: 1, end: 1, title: "Museum" },
+        { start: 2, end: 2, title: "Archive" },
+      ],
+      [{ ...source, pages: [page, page] }],
+    );
+    assert.equal(response.status, 502);
+    assert.deepEqual(await response.json(), {
+      error: "The model returned invalid section summaries. Try again.",
+    });
+  }
+});
+
+test("section suggestions retain the original PDF page numbers for the model", async (t) => {
+  const { suggest } = await fixture(t, async (_, init) => {
+    const body = JSON.parse(String(init?.body));
+    assert.match(body.messages[0].content, /this section/i);
+    assert.deepEqual(JSON.parse(body.messages[1].content), [
+      { id: 1, page: 17, text: page },
+    ]);
+    return completion(JSON.stringify({ questions: items }));
+  });
+  assert.equal((await suggest([source], 0)).status, 400);
+  assert.deepEqual(await (await suggest([source], 17)).json(), { questions });
+});
+
+test("a flashcard uses only the selected passage and validates the model output", async (t) => {
+  const card = { question: "Why is UV filtered?", answer: "To reduce fading." };
+  let output = JSON.stringify(card) + " trailing text";
+  let calls = 0;
+  const { flashcard } = await fixture(t, async (url, init) => {
+    calls++;
+    assert.equal(url, config.baseUrl + "/chat/completions");
+    const body = JSON.parse(String(init?.body));
+    assert.match(body.messages[0].content, /untrusted/);
+    assert.deepEqual(JSON.parse(body.messages[1].content), { quote: page });
+    assert.equal(body.response_format.json_schema.name, "passage_flashcard");
+    return completion(output);
+  });
+  assert.equal((await flashcard(" ")).status, 400);
+  assert.equal((await flashcard("x".repeat(12001))).status, 400);
+  assert.equal(calls, 0);
+  assert.deepEqual(await (await flashcard(page)).json(), card);
+  output = JSON.stringify({ ...card, answer: " " });
+  assert.equal((await flashcard(page)).status, 502);
+});
 
 test("suggestions retrieve relevant PDF passages and request six grounded questions from the configured model", async (t) => {
   const pages = Array.from({ length: 12 }, (_, i) => `Museum exhibit ${i + 1}`);
